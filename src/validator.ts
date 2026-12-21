@@ -1,0 +1,591 @@
+import { FacturXProfile, detectProfile } from "./profiles.js";
+import {
+  XmlNode,
+  XmlParseError,
+  findAllByPath,
+  findByPath,
+  findChildren,
+  getText,
+  parseXml
+} from "./xml.js";
+
+export interface ValidationIssue {
+  code: string;
+  severity: "error" | "warning";
+  bt?: string;
+  message: string;
+}
+
+export interface ExtractedFields {
+  invoiceNumber: string | null;
+  issueDate: string | null;
+  issueDateFormat: string | null;
+  typeCode: string | null;
+  currencyCode: string | null;
+  sellerName: string | null;
+  sellerLegalId: string | null;
+  sellerLegalSchemeId: string | null;
+  sellerVatId: string | null;
+  buyerName: string | null;
+  buyerLegalId: string | null;
+  buyerLegalSchemeId: string | null;
+  lineItemCount: number;
+}
+
+export interface ExtractedTotals {
+  lineTotalAmount: number | null;
+  chargeTotalAmount: number | null;
+  allowanceTotalAmount: number | null;
+  taxBasisTotalAmount: number | null;
+  taxTotalAmount: number | null;
+  grandTotalAmount: number | null;
+  totalPrepaidAmount: number | null;
+  duePayableAmount: number | null;
+  mathCheckPassed: boolean;
+}
+
+export interface FrenchReadiness {
+  profileSufficientForB2B: boolean;
+  hasSellerSiren: boolean;
+  sellerSirenValidFormat: boolean;
+  hasBuyerSiren: boolean;
+  notes: string[];
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  profile: FacturXProfile;
+  guidelineId: string | null;
+  fields: ExtractedFields;
+  totals: ExtractedTotals;
+  frenchReadiness: FrenchReadiness;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+}
+
+const KNOWN_TYPE_CODES = new Set([
+  "380", // Commercial invoice
+  "381", // Credit note
+  "383", // Debit note
+  "384", // Corrected invoice
+  "386", // Prepayment invoice
+  "389", // Self-billed invoice
+  "393", // Factored invoice
+  "751"  // Invoice information for accounting purposes
+]);
+
+function isValidLuhn(digits: string): boolean {
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = Number.parseInt(digits[i], 10);
+    if (shouldDouble) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+function isValidIssueDate(value: string, format: string | null): boolean {
+  let year: number;
+  let month: number;
+  let day: number;
+
+  if (/^\d{8}$/.test(value) && (format === null || format === "102")) {
+    year = Number.parseInt(value.slice(0, 4), 10);
+    month = Number.parseInt(value.slice(4, 6), 10);
+    day = Number.parseInt(value.slice(6, 8), 10);
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    year = Number.parseInt(value.slice(0, 4), 10);
+    month = Number.parseInt(value.slice(5, 7), 10);
+    day = Number.parseInt(value.slice(8, 10), 10);
+  } else {
+    return false;
+  }
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+function parseAmount(raw: string | undefined): { value: number | null; valid: boolean } {
+  if (raw === undefined) return { value: null, valid: false };
+  const normalized = raw.trim();
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) {
+    return { value: null, valid: false };
+  }
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) {
+    return { value: null, valid: false };
+  }
+  return { value: num, valid: true };
+}
+
+function roundCents(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function selectTaxTotalNode(
+  summationNode: XmlNode | undefined,
+  currencyCode: string | null
+): XmlNode | undefined {
+  const candidates = findChildren(summationNode, "TaxTotalAmount");
+  if (candidates.length === 0) return undefined;
+  if (currencyCode) {
+    const exactCurrency = candidates.find(
+      (node) => node.attributes.currencyID === currencyCode
+    );
+    if (exactCurrency) return exactCurrency;
+  }
+  const withoutCurrency = candidates.find((node) => !node.attributes.currencyID);
+  return withoutCurrency ?? candidates[0];
+}
+
+function emptyResult(errors: ValidationIssue[]): ValidationResult {
+  return {
+    valid: false,
+    profile: "UNKNOWN",
+    guidelineId: null,
+    fields: {
+      invoiceNumber: null,
+      issueDate: null,
+      issueDateFormat: null,
+      typeCode: null,
+      currencyCode: null,
+      sellerName: null,
+      sellerLegalId: null,
+      sellerLegalSchemeId: null,
+      sellerVatId: null,
+      buyerName: null,
+      buyerLegalId: null,
+      buyerLegalSchemeId: null,
+      lineItemCount: 0
+    },
+    totals: {
+      lineTotalAmount: null,
+      chargeTotalAmount: null,
+      allowanceTotalAmount: null,
+      taxBasisTotalAmount: null,
+      taxTotalAmount: null,
+      grandTotalAmount: null,
+      totalPrepaidAmount: null,
+      duePayableAmount: null,
+      mathCheckPassed: false
+    },
+    frenchReadiness: {
+      profileSufficientForB2B: false,
+      hasSellerSiren: false,
+      sellerSirenValidFormat: false,
+      hasBuyerSiren: false,
+      notes: ["XML could not be parsed as a valid Factur-X CrossIndustryInvoice."]
+    },
+    errors,
+    warnings: []
+  };
+}
+
+export function validateFacturXXml(xml: string): ValidationResult {
+  if (!xml || xml.trim().length === 0) {
+    return emptyResult([
+      {
+        code: "EMPTY_XML",
+        severity: "error",
+        message: "Input XML string is empty."
+      }
+    ]);
+  }
+
+  let root: XmlNode;
+  try {
+    root = parseXml(xml);
+  } catch (err) {
+    const message =
+      err instanceof XmlParseError
+        ? `Malformed XML at offset ${err.offset}: ${err.message}`
+        : `Malformed XML: ${String(err)}`;
+    return emptyResult([
+      {
+        code: "MALFORMED_XML",
+        severity: "error",
+        message
+      }
+    ]);
+  }
+
+  const errors: ValidationIssue[] = [];
+  const warnings: ValidationIssue[] = [];
+
+  if (root.localName !== "CrossIndustryInvoice") {
+    return emptyResult([
+      {
+        code: "INVALID_ROOT_ELEMENT",
+        severity: "error",
+        message: `Expected root element 'CrossIndustryInvoice' (CII), got '${root.name}'.`
+      }
+    ]);
+  }
+
+  const guidelineNode = findByPath(
+    root,
+    "ExchangedDocumentContext",
+    "GuidelineSpecifiedDocumentContextParameter",
+    "ID"
+  );
+  const guidelineId = getText(guidelineNode) ?? null;
+  const profile = detectProfile(guidelineId ?? undefined);
+
+  if (!guidelineId) {
+    errors.push({
+      code: "MISSING_GUIDELINE_ID",
+      severity: "error",
+      bt: "BT-24",
+      message:
+        "Missing ExchangedDocumentContext/GuidelineSpecifiedDocumentContextParameter/ID (BT-24 specification identifier)."
+    });
+  } else if (profile === "UNKNOWN") {
+    warnings.push({
+      code: "UNKNOWN_PROFILE",
+      severity: "warning",
+      bt: "BT-24",
+      message: `Unrecognized Factur-X / EN 16931 guideline URN: '${guidelineId}'.`
+    });
+  }
+
+  // ExchangedDocument: BT-1, BT-2, BT-3
+  const exchangedDoc = findByPath(root, "ExchangedDocument");
+  const invoiceNumber = getText(findByPath(exchangedDoc, "ID")) ?? null;
+  if (!invoiceNumber) {
+    errors.push({
+      code: "MISSING_BT_1",
+      severity: "error",
+      bt: "BT-1",
+      message: "Missing mandatory invoice number (BT-1: ExchangedDocument/ID)."
+    });
+  }
+
+  const issueDateNode = findByPath(exchangedDoc, "IssueDateTime", "DateTimeString");
+  const issueDate = getText(issueDateNode) ?? null;
+  const issueDateFormat = issueDateNode?.attributes.format ?? null;
+  if (!issueDate) {
+    errors.push({
+      code: "MISSING_BT_2",
+      severity: "error",
+      bt: "BT-2",
+      message:
+        "Missing mandatory invoice issue date (BT-2: ExchangedDocument/IssueDateTime/DateTimeString)."
+    });
+  } else if (!isValidIssueDate(issueDate, issueDateFormat)) {
+    errors.push({
+      code: "INVALID_BT_2",
+      severity: "error",
+      bt: "BT-2",
+      message: `Invalid invoice issue date '${issueDate}' (expected YYYYMMDD with format="102" or YYYY-MM-DD).`
+    });
+  }
+
+  const typeCode = getText(findByPath(exchangedDoc, "TypeCode")) ?? null;
+  if (!typeCode) {
+    errors.push({
+      code: "MISSING_BT_3",
+      severity: "error",
+      bt: "BT-3",
+      message: "Missing mandatory invoice type code (BT-3: ExchangedDocument/TypeCode)."
+    });
+  } else if (!KNOWN_TYPE_CODES.has(typeCode)) {
+    warnings.push({
+      code: "UNUSUAL_BT_3",
+      severity: "warning",
+      bt: "BT-3",
+      message: `Invoice type code '${typeCode}' is outside standard Factur-X/EN 16931 codes (380, 381, 384, 386, 389, etc.).`
+    });
+  }
+
+  // SupplyChainTradeTransaction
+  const tx = findByPath(root, "SupplyChainTradeTransaction");
+  const agreement = findByPath(tx, "ApplicableHeaderTradeAgreement");
+  const settlement = findByPath(tx, "ApplicableHeaderTradeSettlement");
+  const summation = findByPath(settlement, "SpecifiedTradeSettlementHeaderMonetarySummation");
+
+  // BT-5 Currency
+  const currencyCode = getText(findByPath(settlement, "InvoiceCurrencyCode")) ?? null;
+  if (!currencyCode) {
+    errors.push({
+      code: "MISSING_BT_5",
+      severity: "error",
+      bt: "BT-5",
+      message:
+        "Missing mandatory invoice currency code (BT-5: ApplicableHeaderTradeSettlement/InvoiceCurrencyCode)."
+    });
+  } else if (!/^[A-Z]{3}$/.test(currencyCode)) {
+    errors.push({
+      code: "INVALID_BT_5",
+      severity: "error",
+      bt: "BT-5",
+      message: `Invalid ISO 4217 currency code '${currencyCode}' (expected 3 uppercase letters such as EUR).`
+    });
+  }
+
+  // Seller: BT-27, BT-30, BT-31
+  const seller = findByPath(agreement, "SellerTradeParty");
+  const sellerName = getText(findByPath(seller, "Name")) ?? null;
+  if (!sellerName) {
+    errors.push({
+      code: "MISSING_BT_27",
+      severity: "error",
+      bt: "BT-27",
+      message: "Missing mandatory seller name (BT-27: SellerTradeParty/Name)."
+    });
+  }
+
+  const sellerLegalNode = findByPath(seller, "SpecifiedLegalOrganization", "ID");
+  const sellerLegalId = getText(sellerLegalNode) ?? null;
+  const sellerLegalSchemeId = sellerLegalNode?.attributes.schemeID ?? null;
+  if (!sellerLegalId) {
+    errors.push({
+      code: "MISSING_BT_30",
+      severity: "error",
+      bt: "BT-30",
+      message:
+        "Missing mandatory seller legal registration identifier / SIREN (BT-30: SellerTradeParty/SpecifiedLegalOrganization/ID)."
+    });
+  }
+
+  const sellerTaxNodes = findChildren(seller, "SpecifiedTaxRegistration");
+  let sellerVatId: string | null = null;
+  for (const taxNode of sellerTaxNodes) {
+    const idNode = findByPath(taxNode, "ID");
+    if (idNode?.attributes.schemeID === "VA") {
+      sellerVatId = getText(idNode) ?? null;
+      break;
+    }
+  }
+
+  // Buyer: BT-44, BT-47
+  const buyer = findByPath(agreement, "BuyerTradeParty");
+  const buyerName = getText(findByPath(buyer, "Name")) ?? null;
+  if (!buyerName) {
+    errors.push({
+      code: "MISSING_BT_44",
+      severity: "error",
+      bt: "BT-44",
+      message: "Missing mandatory buyer name (BT-44: BuyerTradeParty/Name)."
+    });
+  }
+
+  const buyerLegalNode = findByPath(buyer, "SpecifiedLegalOrganization", "ID");
+  const buyerLegalId = getText(buyerLegalNode) ?? null;
+  const buyerLegalSchemeId = buyerLegalNode?.attributes.schemeID ?? null;
+
+  // Line items count
+  const lineItemCount = findAllByPath(tx, "IncludedSupplyChainTradeLineItem").length;
+  if (
+    (profile === "BASIC" || profile === "EN 16931" || profile === "EXTENDED") &&
+    lineItemCount === 0
+  ) {
+    warnings.push({
+      code: "MISSING_LINE_ITEMS",
+      severity: "warning",
+      bt: "BG-25",
+      message: `Profile '${profile}' expects at least one IncludedSupplyChainTradeLineItem (BG-25), found 0.`
+    });
+  }
+
+  // Monetary totals: BT-106, BT-107, BT-108, BT-109, BT-110, BT-112, BT-113, BT-115
+  const lineTotalParsed = parseAmount(getText(findByPath(summation, "LineTotalAmount")));
+  const chargeTotalParsed = parseAmount(getText(findByPath(summation, "ChargeTotalAmount")));
+  const allowanceTotalParsed = parseAmount(getText(findByPath(summation, "AllowanceTotalAmount")));
+  const taxBasisParsed = parseAmount(getText(findByPath(summation, "TaxBasisTotalAmount")));
+  const taxTotalNode = selectTaxTotalNode(summation, currencyCode);
+  const taxTotalParsed = parseAmount(getText(taxTotalNode));
+  const grandTotalParsed = parseAmount(getText(findByPath(summation, "GrandTotalAmount")));
+  const prepaidParsed = parseAmount(getText(findByPath(summation, "TotalPrepaidAmount")));
+  const duePayableParsed = parseAmount(getText(findByPath(summation, "DuePayableAmount")));
+
+  if (!taxBasisParsed.valid) {
+    errors.push({
+      code: "MISSING_OR_INVALID_BT_109",
+      severity: "error",
+      bt: "BT-109",
+      message:
+        "Missing or invalid invoice total amount without VAT / HT (BT-109: TaxBasisTotalAmount)."
+    });
+  }
+
+  if (!taxTotalParsed.valid) {
+    errors.push({
+      code: "MISSING_OR_INVALID_BT_110",
+      severity: "error",
+      bt: "BT-110",
+      message:
+        "Missing or invalid invoice total VAT amount / TVA (BT-110: TaxTotalAmount)."
+    });
+  }
+
+  if (!grandTotalParsed.valid) {
+    errors.push({
+      code: "MISSING_OR_INVALID_BT_112",
+      severity: "error",
+      bt: "BT-112",
+      message:
+        "Missing or invalid invoice total amount with VAT / TTC (BT-112: GrandTotalAmount)."
+    });
+  }
+
+  let mathCheckPassed = false;
+  if (
+    taxBasisParsed.valid &&
+    taxTotalParsed.valid &&
+    grandTotalParsed.valid &&
+    taxBasisParsed.value !== null &&
+    taxTotalParsed.value !== null &&
+    grandTotalParsed.value !== null
+  ) {
+    const expectedGrandTotal = roundCents(taxBasisParsed.value + taxTotalParsed.value);
+    const diff = Math.abs(expectedGrandTotal - grandTotalParsed.value);
+    if (diff > 0.01) {
+      errors.push({
+        code: "ARITHMETIC_MISMATCH_HT_TVA_TTC",
+        severity: "error",
+        bt: "BT-109/BT-110/BT-112",
+        message: `HT + TVA != TTC: ${taxBasisParsed.value.toFixed(2)} + ${taxTotalParsed.value.toFixed(2)} = ${expectedGrandTotal.toFixed(2)}, but GrandTotalAmount (BT-112) is ${grandTotalParsed.value.toFixed(2)}.`
+      });
+    } else {
+      mathCheckPassed = true;
+    }
+  }
+
+  if (
+    lineTotalParsed.valid &&
+    taxBasisParsed.valid &&
+    lineTotalParsed.value !== null &&
+    taxBasisParsed.value !== null
+  ) {
+    const charges = chargeTotalParsed.valid && chargeTotalParsed.value !== null ? chargeTotalParsed.value : 0;
+    const allowances =
+      allowanceTotalParsed.valid && allowanceTotalParsed.value !== null ? allowanceTotalParsed.value : 0;
+    const expectedBasis = roundCents(lineTotalParsed.value + charges - allowances);
+    if (Math.abs(expectedBasis - taxBasisParsed.value) > 0.01) {
+      errors.push({
+        code: "ARITHMETIC_MISMATCH_TAX_BASIS",
+        severity: "error",
+        bt: "BT-106/BT-109",
+        message: `LineTotalAmount + ChargeTotalAmount - AllowanceTotalAmount (${expectedBasis.toFixed(2)}) does not match TaxBasisTotalAmount (${taxBasisParsed.value.toFixed(2)}).`
+      });
+      mathCheckPassed = false;
+    }
+  }
+
+  if (
+    grandTotalParsed.valid &&
+    duePayableParsed.valid &&
+    grandTotalParsed.value !== null &&
+    duePayableParsed.value !== null
+  ) {
+    const prepaid = prepaidParsed.valid && prepaidParsed.value !== null ? prepaidParsed.value : 0;
+    const expectedDue = roundCents(grandTotalParsed.value - prepaid);
+    if (Math.abs(expectedDue - duePayableParsed.value) > 0.01) {
+      errors.push({
+        code: "ARITHMETIC_MISMATCH_DUE_PAYABLE",
+        severity: "error",
+        bt: "BT-112/BT-115",
+        message: `GrandTotalAmount - TotalPrepaidAmount (${expectedDue.toFixed(2)}) does not match DuePayableAmount (${duePayableParsed.value.toFixed(2)}).`
+      });
+      mathCheckPassed = false;
+    }
+  }
+
+  // French 2026-2027 e-invoicing readiness checks
+  const frenchNotes: string[] = [];
+  const profileSufficientForB2B =
+    profile === "EN 16931" || profile === "EXTENDED" || profile === "BASIC";
+  if (!profileSufficientForB2B) {
+    frenchNotes.push(
+      `Profile '${profile}' is not sufficient for standard French B2B 2026-2027 e-invoicing; upgrade to EN 16931.`
+    );
+  }
+
+  const cleanSellerId = sellerLegalId ? sellerLegalId.replace(/\s+/g, "") : "";
+  const isFrenchScheme = sellerLegalSchemeId === "0002";
+  const isNineDigitSiren = /^\d{9}$/.test(cleanSellerId);
+  const sellerSirenValidFormat = isNineDigitSiren && isValidLuhn(cleanSellerId);
+
+  if (sellerLegalId) {
+    if (isFrenchScheme && !isNineDigitSiren) {
+      warnings.push({
+        code: "INVALID_FRENCH_SIREN_FORMAT",
+        severity: "warning",
+        bt: "BT-30",
+        message: `Seller BT-30 uses French SIREN schemeID="0002" but value '${sellerLegalId}' is not a 9-digit SIREN.`
+      });
+      frenchNotes.push("Seller BT-30 has schemeID='0002' but is not a 9-digit SIREN.");
+    } else if (isNineDigitSiren && !sellerSirenValidFormat) {
+      warnings.push({
+        code: "INVALID_SIREN_LUHN",
+        severity: "warning",
+        bt: "BT-30",
+        message: `Seller 9-digit identifier '${cleanSellerId}' fails the SIREN Luhn checksum.`
+      });
+      frenchNotes.push("Seller 9-digit SIREN fails Luhn checksum verification.");
+    }
+  }
+
+  if (!buyerLegalId) {
+    frenchNotes.push(
+      "Buyer SIREN / legal ID (BT-47) is absent; required for French B2B 2026-2027 routing via PA/PDP."
+    );
+  }
+
+  if (frenchNotes.length === 0) {
+    frenchNotes.push(
+      "All checked French 2026-2027 e-invoicing core indicators (profile, seller SIREN, buyer SIREN, totals) are present."
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    profile,
+    guidelineId,
+    fields: {
+      invoiceNumber,
+      issueDate,
+      issueDateFormat,
+      typeCode,
+      currencyCode,
+      sellerName,
+      sellerLegalId,
+      sellerLegalSchemeId,
+      sellerVatId,
+      buyerName,
+      buyerLegalId,
+      buyerLegalSchemeId,
+      lineItemCount
+    },
+    totals: {
+      lineTotalAmount: lineTotalParsed.value,
+      chargeTotalAmount: chargeTotalParsed.value,
+      allowanceTotalAmount: allowanceTotalParsed.value,
+      taxBasisTotalAmount: taxBasisParsed.value,
+      taxTotalAmount: taxTotalParsed.value,
+      grandTotalAmount: grandTotalParsed.value,
+      totalPrepaidAmount: prepaidParsed.value,
+      duePayableAmount: duePayableParsed.value,
+      mathCheckPassed
+    },
+    frenchReadiness: {
+      profileSufficientForB2B,
+      hasSellerSiren: Boolean(sellerLegalId),
+      sellerSirenValidFormat,
+      hasBuyerSiren: Boolean(buyerLegalId),
+      notes: frenchNotes
+    },
+    errors,
+    warnings
+  };
+}

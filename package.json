@@ -1,0 +1,64 @@
+{
+  "name": "facturx-validator-mcp",
+  "version": "1.0.0",
+  "description": "MCP server and CLI for validating Factur-X / ZUGFeRD CII XML invoices, checking EN 16931 mandatory business terms and HT + TVA = TTC arithmetic, and extracting embedded Factur-X XML from PDFs.",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "bin": {
+    "facturx-validator-mcp": "./dist/src/index.js",
+    "facturx-validate": "./dist/src/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "start": "node dist/src/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "factur-x",
+    "facturx",
+    "zugferd",
+    "en16931",
+    "cii",
+    "cross-industry-invoice",
+    "e-invoicing",
+    "facturation-electronique",
+    "france-2026",
+    "siren",
+    "pdf",
+    "xml-validator",
+    "claude-desktop",
+    "cursor",
+    "cli"
+  ],
+  "author": "akaasten",
+  "license": "MIT",
+  "homepage": "https://checkfacturx.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akaasten/facturx-validator-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/akaasten/facturx-validator-mcp/issues"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
