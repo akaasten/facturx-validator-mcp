@@ -76,14 +76,15 @@ const VALID_EN16931_XML = `<?xml version="1.0" encoding="UTF-8"?>
 
 function buildSyntheticPdf(opts: {
   xml?: string;
+  filename?: string;
   compress?: boolean;
   includeXmp?: boolean;
 }): Buffer {
   const chunks: Buffer[] = [];
   chunks.push(Buffer.from("%PDF-1.7\n", "latin1"));
 
-  if (opts.includeXmp) {
-    const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>`;
+  if (opts.includeXmp !== false) {
+    const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"/></rdf:RDF></x:xmpmeta>`;
     chunks.push(
       Buffer.from(
         `2 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`,
@@ -96,7 +97,7 @@ function buildSyntheticPdf(opts: {
     const xmlBuf = Buffer.from(opts.xml, "utf8");
     chunks.push(
       Buffer.from(
-        `3 0 obj\n<< /Type /Filespec /F (factur-x.xml) /UF (factur-x.xml) >>\nendobj\n`,
+        `3 0 obj\n<< /Type /Filespec /F (${opts.filename ?? "factur-x.xml"}) /UF (${opts.filename ?? "factur-x.xml"}) >>\nendobj\n`,
         "latin1"
       )
     );
@@ -163,14 +164,14 @@ test("detects all five Factur-X profiles accurately", () => {
   );
 });
 
-test("rejects Factur-X XML missing seller SIREN (BT-30)", () => {
+test("accepts a seller identified by VAT number only, with a SIREN warning (BR-CO-26)", () => {
   const missingSirenXml = VALID_EN16931_XML.replace(
     /<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320<\/ram:ID>\s*<\/ram:SpecifiedLegalOrganization>/,
     ""
   );
   const result = validateFacturXXml(missingSirenXml);
-  assert.equal(result.valid, false);
-  assert.ok(result.errors.some((e) => e.code === "MISSING_BT_30"));
+  assert.equal(result.valid, true);
+  assert.ok(result.warnings.some((w) => w.code === "MISSING_SELLER_SIREN"));
   assert.equal(result.frenchReadiness.hasSellerSiren, false);
 });
 
@@ -246,7 +247,7 @@ test("CLI validates XML and FlateDecode PDF files with proper exit codes", () =>
     writeFileSync(validXmlPath, VALID_EN16931_XML, "utf8");
     writeFileSync(
       invalidXmlPath,
-      VALID_EN16931_XML.replace("732829320", ""),
+      VALID_EN16931_XML.replace("FA-2026-0042", ""),
       "utf8"
     );
     writeFileSync(
@@ -292,4 +293,44 @@ test("CLI validates XML and FlateDecode PDF files with proper exit codes", () =>
 test("instantiates McpServer cleanly", () => {
   const server = createFacturXMcpServer();
   assert.ok(server);
+});
+
+const codes = (xml: string): string[] => validateFacturXXml(xml).errors.map((e) => e.code);
+
+test("rejects a seller without any identifier (BR-CO-26)", () => {
+  const xml = VALID_EN16931_XML.replace(/<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320[\s\S]*?<\/ram:SpecifiedTaxRegistration>/, "");
+  assert.deepEqual(codes(xml), ["MISSING_SELLER_ID"]);
+});
+
+test("compares totals to the cent (BR-CO-15)", () => {
+  assert.deepEqual(codes(VALID_EN16931_XML.replace(/1200\.00/g, "1200.01")), ["ARITHMETIC_MISMATCH_HT_TVA_TTC"]);
+});
+
+test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", () => {
+  const tax = (amount: string, category = "S", rate = "20") =>
+    VALID_EN16931_XML.replace(
+      "<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>",
+      `<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>${category}</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+    );
+  assert.deepEqual(codes(tax("200.00")), []);
+  assert.deepEqual(codes(tax("202.00")), ["VAT_TOTAL_MISMATCH", "VAT_CATEGORY_MISMATCH"]);
+  assert.ok(codes(tax("200.00", "E", "0")).includes("MISSING_EXEMPTION_REASON"));
+  assert.deepEqual(
+    codes(VALID_EN16931_XML.replace("<ram:LineTotalAmount>1000.00", "<ram:LineTotalAmount>990.00")),
+    ["LINE_TOTAL_MISMATCH"]
+  );
+});
+
+test("only EN 16931 and EXTENDED suit the French reform", () => {
+  for (const profile of ["basic", "basicwl"]) {
+    const result = validateFacturXXml(VALID_EN16931_XML.replace("factur-x.eu:1p0:en16931", `factur-x.eu:1p0:${profile}`));
+    assert.equal(result.frenchReadiness.profileSufficientForB2B, false);
+  }
+});
+
+test("rejects a PDF with a wrong attachment name or without Factur-X XMP", () => {
+  const errorsOf = (pdf: Buffer) =>
+    extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors.map((e) => e.code);
+  assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" })), ["PDF_ATTACHMENT_NAME"]);
+  assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false })), ["PDF_XMP_FACTURX_MISSING"]);
 });

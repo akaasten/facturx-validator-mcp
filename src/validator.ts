@@ -8,6 +8,7 @@ import {
   getText,
   parseXml
 } from "./xml.js";
+import { CENT, ONE, abs, formatAmount, sum, toAmount, vatOf } from "./amounts.js";
 
 export interface ValidationIssue {
   code: string;
@@ -126,10 +127,6 @@ function parseAmount(raw: string | undefined): { value: number | null; valid: bo
     return { value: null, valid: false };
   }
   return { value: num, valid: true };
-}
-
-function roundCents(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
 function selectTaxTotalNode(
@@ -347,16 +344,6 @@ export function validateFacturXXml(xml: string): ValidationResult {
   const sellerLegalNode = findByPath(seller, "SpecifiedLegalOrganization", "ID");
   const sellerLegalId = getText(sellerLegalNode) ?? null;
   const sellerLegalSchemeId = sellerLegalNode?.attributes.schemeID ?? null;
-  if (!sellerLegalId) {
-    errors.push({
-      code: "MISSING_BT_30",
-      severity: "error",
-      bt: "BT-30",
-      message:
-        "Missing mandatory seller legal registration identifier / SIREN (BT-30: SellerTradeParty/SpecifiedLegalOrganization/ID)."
-    });
-  }
-
   const sellerTaxNodes = findChildren(seller, "SpecifiedTaxRegistration");
   let sellerVatId: string | null = null;
   for (const taxNode of sellerTaxNodes) {
@@ -365,6 +352,28 @@ export function validateFacturXXml(xml: string): ValidationResult {
       sellerVatId = getText(idNode) ?? null;
       break;
     }
+  }
+
+  // BR-CO-26: the seller needs BT-29, BT-30 or BT-31.
+  const sellerHasId = [...findChildren(seller, "ID"), ...findChildren(seller, "GlobalID")].some(
+    (node) => getText(node)
+  );
+  if (!sellerHasId && !sellerLegalId && !sellerVatId) {
+    errors.push({
+      code: "MISSING_SELLER_ID",
+      severity: "error",
+      bt: "BT-29/BT-30/BT-31",
+      message:
+        "BR-CO-26: the seller needs an identifier (BT-29), a legal registration identifier (BT-30) or a VAT identifier (BT-31)."
+    });
+  } else if (!sellerLegalId) {
+    warnings.push({
+      code: "MISSING_SELLER_SIREN",
+      severity: "warning",
+      bt: "BT-30",
+      message:
+        "No seller legal registration identifier (BT-30). EN 16931 allows it, but a French seller is expected to give its SIREN."
+    });
   }
 
   // Buyer: BT-44, BT-47
@@ -438,76 +447,106 @@ export function validateFacturXXml(xml: string): ValidationResult {
     });
   }
 
-  let mathCheckPassed = false;
-  if (
-    taxBasisParsed.valid &&
-    taxTotalParsed.valid &&
-    grandTotalParsed.valid &&
-    taxBasisParsed.value !== null &&
-    taxTotalParsed.value !== null &&
-    grandTotalParsed.value !== null
-  ) {
-    const expectedGrandTotal = roundCents(taxBasisParsed.value + taxTotalParsed.value);
-    const diff = Math.abs(expectedGrandTotal - grandTotalParsed.value);
-    if (diff > 0.01) {
-      errors.push({
-        code: "ARITHMETIC_MISMATCH_HT_TVA_TTC",
-        severity: "error",
-        bt: "BT-109/BT-110/BT-112",
-        message: `HT + TVA != TTC: ${taxBasisParsed.value.toFixed(2)} + ${taxTotalParsed.value.toFixed(2)} = ${expectedGrandTotal.toFixed(2)}, but GrandTotalAmount (BT-112) is ${grandTotalParsed.value.toFixed(2)}.`
-      });
-    } else {
-      mathCheckPassed = true;
-    }
+  // Amount rules, in exact decimal arithmetic.
+  const amountOf = (node: XmlNode | undefined, ...path: string[]): bigint | null =>
+    toAmount(getText(findByPath(node, ...path)));
+  const lines = findAllByPath(tx, "IncludedSupplyChainTradeLineItem");
+  const headerTaxes = findChildren(settlement, "ApplicableTradeTax");
+  // EXTENDED admits 0.01 per line, document allowance or charge (BR-FXEXT-CO-15).
+  const tolerance =
+    profile === "EXTENDED"
+      ? CENT * BigInt(lines.length + findChildren(settlement, "SpecifiedTradeAllowanceCharge").length)
+      : 0n;
+
+  const lineTotal = amountOf(summation, "LineTotalAmount");
+  const taxBasis = amountOf(summation, "TaxBasisTotalAmount");
+  const taxTotal = toAmount(getText(taxTotalNode));
+  const grandTotal = amountOf(summation, "GrandTotalAmount");
+  const duePayable = amountOf(summation, "DuePayableAmount");
+  const charges = amountOf(summation, "ChargeTotalAmount") ?? 0n;
+  const allowances = amountOf(summation, "AllowanceTotalAmount") ?? 0n;
+  const prepaid = amountOf(summation, "TotalPrepaidAmount") ?? 0n;
+  const rounding = amountOf(summation, "RoundingAmount") ?? 0n;
+
+  let mathCheckPassed = taxBasis !== null && taxTotal !== null && grandTotal !== null;
+  const mismatch = (code: string, bt: string, rule: string, declared: bigint, expected: bigint, what: string) => {
+    if (abs(declared - expected) <= tolerance) return;
+    errors.push({
+      code,
+      severity: "error",
+      bt,
+      message: `${rule}: ${what} is ${formatAmount(declared)}, expected ${formatAmount(expected)}.`
+    });
+    mathCheckPassed = false;
+  };
+
+  const lineAmounts = lines.map((line) =>
+    amountOf(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount")
+  );
+  // EXTENDED sub-lines (group and information lines) are not summed by this tool.
+  const hasSubLines = lines.some((line) =>
+    findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")
+  );
+  if (lineTotal !== null && lines.length > 0 && !hasSubLines && lineAmounts.every((a) => a !== null)) {
+    mismatch("LINE_TOTAL_MISMATCH", "BT-106", "BR-CO-10", lineTotal, sum(lineAmounts as bigint[]), "LineTotalAmount");
   }
 
-  if (
-    lineTotalParsed.valid &&
-    taxBasisParsed.valid &&
-    lineTotalParsed.value !== null &&
-    taxBasisParsed.value !== null
-  ) {
-    const charges = chargeTotalParsed.valid && chargeTotalParsed.value !== null ? chargeTotalParsed.value : 0;
-    const allowances =
-      allowanceTotalParsed.valid && allowanceTotalParsed.value !== null ? allowanceTotalParsed.value : 0;
-    const expectedBasis = roundCents(lineTotalParsed.value + charges - allowances);
-    if (Math.abs(expectedBasis - taxBasisParsed.value) > 0.01) {
+  if (lineTotal !== null && taxBasis !== null) {
+    mismatch("ARITHMETIC_MISMATCH_TAX_BASIS", "BT-106/BT-109", "BR-CO-13", taxBasis, lineTotal + charges - allowances, "TaxBasisTotalAmount");
+  }
+
+  const vatAmounts = headerTaxes.map((tax) => amountOf(tax, "CalculatedAmount"));
+  if (taxTotal !== null && headerTaxes.length > 0 && vatAmounts.every((a) => a !== null)) {
+    mismatch("VAT_TOTAL_MISMATCH", "BT-110", "BR-CO-14", taxTotal, sum(vatAmounts as bigint[]), "TaxTotalAmount");
+  }
+
+  if (taxBasis !== null && taxTotal !== null && grandTotal !== null) {
+    mismatch("ARITHMETIC_MISMATCH_HT_TVA_TTC", "BT-109/BT-110/BT-112", "BR-CO-15", grandTotal, taxBasis + taxTotal, "GrandTotalAmount");
+  }
+
+  if (grandTotal !== null && duePayable !== null) {
+    mismatch("ARITHMETIC_MISMATCH_DUE_PAYABLE", "BT-112/BT-115", "BR-CO-16", duePayable, grandTotal - prepaid + rounding, "DuePayableAmount");
+  }
+
+  for (const tax of headerTaxes) {
+    const category = getText(findByPath(tax, "CategoryCode")) ?? "?";
+    const basis = amountOf(tax, "BasisAmount");
+    const rate = amountOf(tax, "RateApplicablePercent") ?? 0n;
+    const vat = amountOf(tax, "CalculatedAmount");
+    // Same margin as the official Factur-X 1.10 Schematron: 1 currency unit.
+    if (basis !== null && vat !== null && abs(abs(vat) - vatOf(abs(basis), rate)) > ONE) {
       errors.push({
-        code: "ARITHMETIC_MISMATCH_TAX_BASIS",
+        code: "VAT_CATEGORY_MISMATCH",
         severity: "error",
-        bt: "BT-106/BT-109",
-        message: `LineTotalAmount + ChargeTotalAmount - AllowanceTotalAmount (${expectedBasis.toFixed(2)}) does not match TaxBasisTotalAmount (${taxBasisParsed.value.toFixed(2)}).`
+        bt: "BT-117",
+        message: `BR-CO-17: VAT category ${category} declares ${formatAmount(vat)}, expected ${formatAmount(vatOf(basis, rate))} (${formatAmount(basis)} at ${formatAmount(rate)} %).`
       });
       mathCheckPassed = false;
     }
-  }
-
-  if (
-    grandTotalParsed.valid &&
-    duePayableParsed.valid &&
-    grandTotalParsed.value !== null &&
-    duePayableParsed.value !== null
-  ) {
-    const prepaid = prepaidParsed.valid && prepaidParsed.value !== null ? prepaidParsed.value : 0;
-    const expectedDue = roundCents(grandTotalParsed.value - prepaid);
-    if (Math.abs(expectedDue - duePayableParsed.value) > 0.01) {
+    if (
+      category === "E" &&
+      !getText(findByPath(tax, "ExemptionReason")) &&
+      !getText(findByPath(tax, "ExemptionReasonCode"))
+    ) {
       errors.push({
-        code: "ARITHMETIC_MISMATCH_DUE_PAYABLE",
+        code: "MISSING_EXEMPTION_REASON",
         severity: "error",
-        bt: "BT-112/BT-115",
-        message: `GrandTotalAmount - TotalPrepaidAmount (${expectedDue.toFixed(2)}) does not match DuePayableAmount (${duePayableParsed.value.toFixed(2)}).`
+        bt: "BT-120/BT-121",
+        message: "BR-E-10: an exempt VAT breakdown (category E) needs an exemption reason or reason code."
       });
-      mathCheckPassed = false;
     }
   }
 
   // French 2026-2027 e-invoicing readiness checks
   const frenchNotes: string[] = [];
-  const profileSufficientForB2B =
-    profile === "EN 16931" || profile === "EXTENDED" || profile === "BASIC";
-  if (!profileSufficientForB2B) {
+  const profileSufficientForB2B = profile === "EN 16931" || profile === "EXTENDED";
+  if (profile === "BASIC WL") {
     frenchNotes.push(
-      `Profile '${profile}' is not sufficient for standard French B2B 2026-2027 e-invoicing; upgrade to EN 16931.`
+      "Profile 'BASIC WL' is only tolerated in France until 1 September 2027 (FNFE-MPE); only EN 16931 and EXTENDED are allowed for the reform."
+    );
+  } else if (!profileSufficientForB2B) {
+    frenchNotes.push(
+      `Profile '${profile}' is not allowed for the French e-invoicing reform (only EN 16931 and EXTENDED are); upgrade to EN 16931.`
     );
   }
 
@@ -544,7 +583,7 @@ export function validateFacturXXml(xml: string): ValidationResult {
 
   if (frenchNotes.length === 0) {
     frenchNotes.push(
-      "All checked French 2026-2027 e-invoicing core indicators (profile, seller SIREN, buyer SIREN, totals) are present."
+      "No issue found in the French indicators this tool looks at (profile, buyer legal ID, seller SIREN format)."
     );
   }
 

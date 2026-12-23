@@ -17,10 +17,10 @@ export interface PdfExtractionResult {
   errors: string[];
 }
 
-const KNOWN_FILENAME_PATTERNS = [
-  /\/(?:UF|F)\s*\(\s*([^)]*(?:factur-x|zugferd|xrechnung)[^)]*\.xml)\s*\)/gi,
-  /\/(?:UF|F)\s*<([0-9A-Fa-f]+)>/g
-];
+const FILENAME_PATTERNS = [/\/(?:UF|F)\s*\(([^()]*)\)/g, /\/(?:UF|F)\s*<([0-9A-Fa-f\s]+)>/g];
+const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
+const LEGACY_NAMES = ["zugferd-invoice.xml"];
+const FACTURX_XMP_NAMESPACE = /urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument/i;
 
 function decodePdfHexString(hex: string): string {
   const clean = hex.replace(/\s+/g, "");
@@ -37,19 +37,48 @@ function decodePdfHexString(hex: string): string {
   return bytes.toString("latin1");
 }
 
+/** XML file names found in the PDF objects, including compressed object streams. */
 function detectEmbeddedFilenames(pdfText: string): string[] {
-  const found: string[] = [];
-  for (const regex of KNOWN_FILENAME_PATTERNS) {
-    regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(pdfText)) !== null) {
-      const candidate = regex === KNOWN_FILENAME_PATTERNS[1] ? decodePdfHexString(match[1]) : match[1];
-      if (/(?:factur-x|zugferd|xrechnung).*\.xml$/i.test(candidate)) {
-        found.push(candidate);
-      }
+  const found = new Set<string>();
+  FILENAME_PATTERNS.forEach((regex, index) => {
+    for (const match of pdfText.matchAll(regex)) {
+      const name = index === 0 ? match[1] : decodePdfHexString(match[1]);
+      if (/\.xml$/i.test(name)) found.add(name);
+    }
+  });
+  return [...found];
+}
+
+/** The two PDF-level checks: attachment name and presence of the Factur-X XMP block. */
+function checkEnvelope(filenames: string[], hasFacturXXmp: boolean, validation: ValidationResult): ValidationResult {
+  const errors = [...validation.errors];
+  const warnings = [...validation.warnings];
+  const lower = filenames.map((name) => name.toLowerCase());
+  if (!lower.some((name) => FACTURX_NAMES.includes(name))) {
+    if (lower.some((name) => LEGACY_NAMES.includes(name))) {
+      warnings.push({
+        code: "PDF_LEGACY_ATTACHMENT_NAME",
+        severity: "warning",
+        message: "Attachment uses the older ZUGFeRD name; Factur-X expects 'factur-x.xml'."
+      });
+    } else {
+      errors.push({
+        code: "PDF_ATTACHMENT_NAME",
+        severity: "error",
+        message: filenames.length
+          ? `The XML attachment is named '${filenames.join("', '")}'; Factur-X expects 'factur-x.xml'.`
+          : "No attachment name could be read; Factur-X expects 'factur-x.xml'."
+      });
     }
   }
-  return found;
+  if (!hasFacturXXmp) {
+    errors.push({
+      code: "PDF_XMP_FACTURX_MISSING",
+      severity: "error",
+      message: "The PDF XMP metadata has no Factur-X description."
+    });
+  }
+  return { ...validation, valid: errors.length === 0, errors, warnings };
 }
 
 function extractCiiXmlSlice(text: string): string | null {
@@ -188,11 +217,25 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
     };
   }
 
-  const pdfLatin1 = pdfBuffer.toString("latin1");
-  const detectedFilenames = detectEmbeddedFilenames(pdfLatin1);
-  const preferredFilename = detectedFilenames[0] ?? null;
-
   const streams = scanPdfStreams(pdfBuffer);
+
+  const inflatedOrRaw = (c: PdfStreamCandidate): Buffer =>
+    /\/FlateDecode/i.test(c.dict) ? (tryDecompressFlate(c.data) ?? c.data) : c.data;
+  const objectStreams = streams
+    .filter((c) => /\/ObjStm/.test(c.dict))
+    .map((c) => inflatedOrRaw(c).toString("latin1"));
+  const detectedFilenames = detectEmbeddedFilenames(
+    [pdfBuffer.toString("latin1"), ...objectStreams].join("\n")
+  );
+  const preferredFilename =
+    detectedFilenames.find((name) => FACTURX_NAMES.includes(name.toLowerCase())) ??
+    detectedFilenames[0] ??
+    null;
+  const hasFacturXXmp = streams.some(
+    (c) => /\/Metadata/.test(c.dict) && FACTURX_XMP_NAMESPACE.test(inflatedOrRaw(c).toString("utf8"))
+  );
+  const check = (xml: string): ValidationResult =>
+    checkEnvelope(detectedFilenames, hasFacturXXmp, validateFacturXXml(xml));
 
   // Prioritize streams whose dictionary indicates an EmbeddedFile or XML subtype
   const prioritized = [...streams].sort((a, b) => {
@@ -216,11 +259,11 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
         if (xmlSlice) {
           return {
             found: true,
-            embeddedFilename: preferredFilename ?? "factur-x.xml",
+            embeddedFilename: preferredFilename,
             streamEncoding: "FlateDecode",
             xmlLength: xmlSlice.length,
             xml: xmlSlice,
-            validation: validateFacturXXml(xmlSlice),
+            validation: check(xmlSlice),
             errors: []
           };
         }
@@ -233,11 +276,11 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
     if (rawSlice) {
       return {
         found: true,
-        embeddedFilename: preferredFilename ?? "factur-x.xml",
+        embeddedFilename: preferredFilename,
         streamEncoding: "raw",
         xmlLength: rawSlice.length,
         xml: rawSlice,
-        validation: validateFacturXXml(rawSlice),
+        validation: check(rawSlice),
         errors: []
       };
     }
@@ -250,11 +293,11 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
         if (xmlSlice) {
           return {
             found: true,
-            embeddedFilename: preferredFilename ?? "factur-x.xml",
+            embeddedFilename: preferredFilename,
             streamEncoding: "FlateDecode",
             xmlLength: xmlSlice.length,
             xml: xmlSlice,
-            validation: validateFacturXXml(xmlSlice),
+            validation: check(xmlSlice),
             errors: []
           };
         }
@@ -267,11 +310,11 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
   if (fallbackXml) {
     return {
       found: true,
-      embeddedFilename: preferredFilename ?? "factur-x.xml",
+      embeddedFilename: preferredFilename,
       streamEncoding: "raw",
       xmlLength: fallbackXml.length,
       xml: fallbackXml,
-      validation: validateFacturXXml(fallbackXml),
+      validation: check(fallbackXml),
       errors: []
     };
   }
