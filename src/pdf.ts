@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { ValidationResult, validateFacturXXml } from "./validator.js";
+import { XmlNode, parseXml } from "./xml.js";
 
 export interface PdfExtractionInput {
   filePath?: string;
@@ -20,15 +21,42 @@ export interface PdfExtractionResult {
 const FILENAME_PATTERNS = [/\/(?:UF|F)\s*\(([^()]*)\)/g, /\/(?:UF|F)\s*<([0-9A-Fa-f\s]+)>/g];
 const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
 const LEGACY_NAMES = ["zugferd-invoice.xml"];
-const FACTURX_XMP_NAMESPACE = /urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument/i;
+const FACTURX_XMP_NAMESPACE = /^urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument:invoice:\d+p\d+#$/;
 
-/** A DocumentType property in the Factur-X namespace: a bare declaration or a comment is not enough. */
+/** An INVOICE DocumentType in the Factur-X namespace, resolved where it is written (prefixed or default). */
 function hasFacturXDescription(xmp: string): boolean {
-  const text = xmp.replace(/<!--[\s\S]*?-->/g, "");
-  const declarations = text.matchAll(/xmlns:([\w.-]+)\s*=\s*["']([^"']*)["']/g);
-  return [...declarations].some(
-    ([, prefix, uri]) => FACTURX_XMP_NAMESPACE.test(uri) && new RegExp(`(<|\\s)${prefix}:DocumentType[\\s=>]`).test(text)
-  );
+  const isDocumentType = (name: string, value: string, scope: Map<string, string>, fallback: string): boolean => {
+    const colon = name.indexOf(":");
+    const uri = scope.get(colon === -1 ? fallback : name.slice(0, colon)) ?? "";
+    return (
+      name.slice(colon + 1) === "DocumentType" &&
+      FACTURX_XMP_NAMESPACE.test(uri) &&
+      value.trim() === "INVOICE"
+    );
+  };
+  const visit = (node: XmlNode, inherited: Map<string, string>): boolean => {
+    // Copy the bindings only where an element declares some, so that large packets stay cheap.
+    let scope = inherited;
+    for (const [name, value] of Object.entries(node.attributes)) {
+      if (name !== "xmlns" && !name.startsWith("xmlns:")) continue;
+      if (scope === inherited) scope = new Map(inherited);
+      scope.set(name.slice(6), value);
+    }
+    return (
+      (node.children.length === 0 && isDocumentType(node.name, node.text, scope, "")) ||
+      // An attribute without a prefix has no namespace, even under a default declaration.
+      Object.entries(node.attributes).some(([name, value]) => name.includes(":") && isDocumentType(name, value, scope, "")) ||
+      node.children.some((child) => visit(child, scope))
+    );
+  };
+  // Only trailing padding is dropped. A backward scan: a regex anchored at the end is quadratic on padded packets.
+  let end = xmp.length;
+  while (end > 0 && "\0 \t\r\n".includes(xmp[end - 1])) end--;
+  try {
+    return visit(parseXml(xmp.slice(0, end).trim()), new Map());
+  } catch {
+    return false;
+  }
 }
 
 function decodePdfHexString(hex: string): string {

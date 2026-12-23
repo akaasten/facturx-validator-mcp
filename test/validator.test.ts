@@ -79,12 +79,13 @@ function buildSyntheticPdf(opts: {
   filename?: string;
   compress?: boolean;
   includeXmp?: boolean;
+  xmp?: string;
 }): Buffer {
   const chunks: Buffer[] = [];
   chunks.push(Buffer.from("%PDF-1.7\n", "latin1"));
 
   if (opts.includeXmp !== false) {
-    const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description></rdf:RDF></x:xmpmeta>`;
+    const xmp = opts.xmp ?? `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description></rdf:RDF></x:xmpmeta>`;
     chunks.push(
       Buffer.from(
         `2 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`,
@@ -333,6 +334,40 @@ test("rejects a PDF with a wrong attachment name or without Factur-X XMP", () =>
     extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors.map((e) => e.code);
   assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" })), ["PDF_ATTACHMENT_NAME"]);
   assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false })), ["PDF_XMP_FACTURX_MISSING"]);
+});
+
+test("resolves the XMP DocumentType namespace where it is written", () => {
+  const facturx = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";
+  const errorsOf = (description: string) =>
+    extractFacturXFromPdf({
+      base64: buildSyntheticPdf({
+        xml: VALID_EN16931_XML,
+        xmp: `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${description}</rdf:RDF></x:xmpmeta>`
+      }).toString("base64")
+    }).validation?.errors.map((e) => e.code);
+  const missing = ["PDF_XMP_FACTURX_MISSING"];
+
+  assert.deepEqual(errorsOf(`<rdf:Description><DocumentType xmlns="${facturx}">INVOICE</DocumentType></rdf:Description>`), []);
+  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}" fx:DocumentType="INVOICE"/>`), []);
+  // The prefix is declared for Factur-X elsewhere, then bound to another namespace where the property is.
+  assert.deepEqual(
+    errorsOf(`<rdf:Description xmlns:fx="${facturx}"/><rdf:Description xmlns:fx="urn:other#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`),
+    missing
+  );
+  // A default namespace does not apply to an attribute without a prefix.
+  assert.deepEqual(errorsOf(`<rdf:Description xmlns="${facturx}" DocumentType="INVOICE"/>`), missing);
+  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`), missing);
+  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>Invoice</fx:DocumentType></rdf:Description>`), missing);
+  for (const value of ["IN<fx:Other>ORDER</fx:Other>VOICE", "IN\0VOICE"]) {
+    assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>${value}</fx:DocumentType></rdf:Description>`), missing);
+  }
+  assert.deepEqual(
+    errorsOf(`<rdf:Description><DocumentType xmlns="urn:factur-x:pdfa:CrossIndustryDocumentOther">INVOICE</DocumentType></rdf:Description>`),
+    missing
+  );
+  for (const uri of ["urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#", "urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#"]) {
+    assert.deepEqual(errorsOf(`<rdf:Description xmlns:zf="${uri}" zf:DocumentType="INVOICE"/>`), []);
+  }
 });
 
 test("never skips an amount check, and follows the Schematron VAT margins", () => {

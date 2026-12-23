@@ -154,7 +154,7 @@ Input:
 - `filePath` (`string`, optional): Local path to a PDF file.
 - `base64` (`string`, optional): Base64-encoded PDF content (supports `data:application/pdf;base64,...` prefix).
 
-Provide at least one of `filePath` or `base64`. Automatically decompresses `/FlateDecode` streams using Node's built-in `node:zlib`, skips XMP metadata streams, extracts the embedded `CrossIndustryInvoice` XML, and runs `validate_facturx_xml`. It also reports an attachment not named `factur-x.xml` (or `xrechnung.xml`; `zugferd-invoice.xml` gives a warning) and XMP metadata without a Factur-X description.
+Provide at least one of `filePath` or `base64`. Automatically decompresses `/FlateDecode` streams using Node's built-in `node:zlib`, skips XMP metadata streams, extracts the embedded `CrossIndustryInvoice` XML, and runs `validate_facturx_xml`. It also reports an attachment not named `factur-x.xml` (or `xrechnung.xml`; `zugferd-invoice.xml` gives a warning) and XMP metadata without a Factur-X description (`DocumentType` `INVOICE`).
 
 ### 3. `explain_facturx_profile`
 
@@ -172,7 +172,7 @@ A result without errors only means that the checks listed above found nothing. I
 
 - Neither the XSD nor the official Schematron is run. Most EN 16931 business rules are not checked, including the VAT category rules other than `BR-E-10`.
 - PDF/A-3 conformance is not checked, so an ordinary PDF with the right attachment and XMP block passes.
-- The XMP block is only checked for presence. Its profile, file name and version are not compared with the XML.
+- The XMP block is only checked for a Factur-X `DocumentType` of `INVOICE`. Its profile, file name and version are not compared with the XML.
 - `AFRelationship` is not read.
 - The attachment name check reads the names found in the PDF objects. It does not check which name belongs to which stream, and encrypted PDFs are not supported.
 - In `EXTENDED` invoices with sub-lines, the sum of lines (`BR-CO-10`) is not checked.
