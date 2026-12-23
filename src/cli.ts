@@ -110,7 +110,7 @@ function printHumanReport(
   }
 }
 
-function runCli(argv: string[]): number {
+async function runCli(argv: string[]): Promise<number> {
   const args = argv.slice(2);
   if (args.length === 0 || args.includes("-h") || args.includes("--help")) {
     printHelp();
@@ -148,7 +148,7 @@ function runCli(argv: string[]): number {
     ext === ".pdf" || fileBuffer.subarray(0, 5).toString("latin1") === "%PDF-";
 
   if (isPdf) {
-    const pdfResult = extractFacturXFromPdf({ filePath: targetPath });
+    const pdfResult = await extractFacturXFromPdf({ filePath: targetPath });
     if (jsonMode) {
       console.log(JSON.stringify(pdfResult, null, 2));
     } else if (!pdfResult.found || !pdfResult.validation) {
@@ -175,5 +175,5 @@ function runCli(argv: string[]): number {
   return result.valid ? 0 : 1;
 }
 
-const exitCode = runCli(process.argv);
+const exitCode = await runCli(process.argv);
 process.exit(exitCode);

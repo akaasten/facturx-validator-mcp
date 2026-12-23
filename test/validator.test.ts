@@ -125,11 +125,12 @@ function buildSyntheticPdf(opts: {
     }
   }
 
-  chunks.push(Buffer.from("%%EOF\n", "latin1"));
+  const metadata = opts.includeXmp !== false ? " /Metadata 2 0 R" : "";
+  chunks.push(Buffer.from(`1 0 obj\n<< /Type /Catalog${metadata} >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`, "latin1"));
   return Buffer.concat(chunks);
 }
 
-test("validates a compliant EN 16931 Factur-X XML", () => {
+test("validates a compliant EN 16931 Factur-X XML", async () => {
   const result = validateFacturXXml(VALID_EN16931_XML);
   assert.equal(result.valid, true);
   assert.equal(result.profile, "EN 16931");
@@ -152,7 +153,7 @@ test("validates a compliant EN 16931 Factur-X XML", () => {
   assert.equal(result.frenchReadiness.hasBuyerSiren, true);
 });
 
-test("detects all five Factur-X profiles accurately", () => {
+test("detects all five Factur-X profiles accurately", async () => {
   assert.equal(detectProfile("urn:factur-x.eu:1p0:minimum"), "MINIMUM");
   assert.equal(detectProfile("urn:factur-x.eu:1p0:basicwl"), "BASIC WL");
   assert.equal(
@@ -166,7 +167,7 @@ test("detects all five Factur-X profiles accurately", () => {
   );
 });
 
-test("accepts a seller identified by VAT number only, with a SIREN warning (BR-CO-26)", () => {
+test("accepts a seller identified by VAT number only, with a SIREN warning (BR-CO-26)", async () => {
   const missingSirenXml = VALID_EN16931_XML.replace(
     /<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320<\/ram:ID>\s*<\/ram:SpecifiedLegalOrganization>/,
     ""
@@ -177,7 +178,7 @@ test("accepts a seller identified by VAT number only, with a SIREN warning (BR-C
   assert.equal(result.frenchReadiness.hasSellerSiren, false);
 });
 
-test("rejects Factur-X XML with HT + TVA != TTC math mismatch", () => {
+test("rejects Factur-X XML with HT + TVA != TTC math mismatch", async () => {
   const badMathXml = VALID_EN16931_XML.replace(
     "<ram:GrandTotalAmount>1200.00</ram:GrandTotalAmount>",
     "<ram:GrandTotalAmount>1250.00</ram:GrandTotalAmount>"
@@ -188,16 +189,16 @@ test("rejects Factur-X XML with HT + TVA != TTC math mismatch", () => {
   assert.ok(result.errors.some((e) => e.code === "ARITHMETIC_MISMATCH_HT_TVA_TTC"));
 });
 
-test("rejects malformed XML cleanly", () => {
+test("rejects malformed XML cleanly", async () => {
   const brokenXml = "<rsm:CrossIndustryInvoice><rsm:ExchangedDocument></rsm:CrossIndustryInvoice>";
   const result = validateFacturXXml(brokenXml);
   assert.equal(result.valid, false);
   assert.ok(result.errors.some((e) => e.code === "MALFORMED_XML"));
 });
 
-test("extracts and validates raw embedded Factur-X XML from PDF buffer", () => {
+test("extracts and validates raw embedded Factur-X XML from PDF buffer", async () => {
   const pdf = buildSyntheticPdf({ xml: VALID_EN16931_XML, compress: false });
-  const result = extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
   assert.equal(result.found, true);
   assert.equal(result.embeddedFilename, "factur-x.xml");
   assert.equal(result.streamEncoding, "raw");
@@ -205,14 +206,14 @@ test("extracts and validates raw embedded Factur-X XML from PDF buffer", () => {
   assert.equal(result.validation?.profile, "EN 16931");
 });
 
-test("extracts and validates FlateDecode compressed Factur-X XML from PDF ignoring XMP metadata", () => {
+test("extracts and validates FlateDecode compressed Factur-X XML from PDF ignoring XMP metadata", async () => {
   const pdf = buildSyntheticPdf({
     xml: VALID_EN16931_XML,
     compress: true,
     includeXmp: true
   });
   const dataUrl = `data:application/pdf;base64,${pdf.toString("base64")}`;
-  const result = extractFacturXFromPdf({ base64: dataUrl });
+  const result = await extractFacturXFromPdf({ base64: dataUrl });
   assert.equal(result.found, true);
   assert.equal(result.embeddedFilename, "factur-x.xml");
   assert.equal(result.streamEncoding, "FlateDecode");
@@ -220,15 +221,15 @@ test("extracts and validates FlateDecode compressed Factur-X XML from PDF ignori
   assert.equal(result.validation?.fields.invoiceNumber, "FA-2026-0042");
 });
 
-test("reports found=false when PDF has no embedded Factur-X XML", () => {
+test("reports found=false when PDF has no embedded Factur-X XML", async () => {
   const pdf = buildSyntheticPdf({ includeXmp: true });
-  const result = extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
   assert.equal(result.found, false);
   assert.equal(result.validation, null);
   assert.ok(result.errors.length > 0);
 });
 
-test("explains Factur-X profiles and French 2026-2027 readiness", () => {
+test("explains Factur-X profiles and French 2026-2027 readiness", async () => {
   const all = explainFacturXProfile();
   assert.equal(all.profiles.length, 5);
   assert.equal(all.onlineTool.url, "https://checkfacturx.app");
@@ -239,7 +240,7 @@ test("explains Factur-X profiles and French 2026-2027 readiness", () => {
   assert.ok(focused.summary.includes("checkfacturx.app"));
 });
 
-test("CLI validates XML and FlateDecode PDF files with proper exit codes", () => {
+test("CLI validates XML and FlateDecode PDF files with proper exit codes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "facturx-cli-test-"));
   try {
     const validXmlPath = join(dir, "valid.xml");
@@ -292,23 +293,23 @@ test("CLI validates XML and FlateDecode PDF files with proper exit codes", () =>
   }
 });
 
-test("instantiates McpServer cleanly", () => {
+test("instantiates McpServer cleanly", async () => {
   const server = createFacturXMcpServer();
   assert.ok(server);
 });
 
 const codes = (xml: string): string[] => validateFacturXXml(xml).errors.map((e) => e.code);
 
-test("rejects a seller without any identifier (BR-CO-26)", () => {
+test("rejects a seller without any identifier (BR-CO-26)", async () => {
   const xml = VALID_EN16931_XML.replace(/<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320[\s\S]*?<\/ram:SpecifiedTaxRegistration>/, "");
   assert.deepEqual(codes(xml), ["MISSING_SELLER_ID"]);
 });
 
-test("compares totals to the cent (BR-CO-15)", () => {
+test("compares totals to the cent (BR-CO-15)", async () => {
   assert.deepEqual(codes(VALID_EN16931_XML.replace(/1200\.00/g, "1200.01")), ["ARITHMETIC_MISMATCH_HT_TVA_TTC"]);
 });
 
-test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", () => {
+test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", async () => {
   const tax = (amount: string, category = "S", rate = "20") =>
     VALID_EN16931_XML.replace(
       /<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/,
@@ -323,55 +324,55 @@ test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", () => {
   );
 });
 
-test("only EN 16931 and EXTENDED suit the French reform", () => {
+test("only EN 16931 and EXTENDED suit the French reform", async () => {
   for (const profile of ["basic", "basicwl"]) {
     const result = validateFacturXXml(VALID_EN16931_XML.replace("factur-x.eu:1p0:en16931", `factur-x.eu:1p0:${profile}`));
     assert.equal(result.frenchReadiness.profileSufficientForB2B, false);
   }
 });
 
-test("rejects a PDF with a wrong attachment name or without Factur-X XMP", () => {
-  const errorsOf = (pdf: Buffer) =>
-    extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors.map((e) => e.code);
-  assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" })), ["PDF_ATTACHMENT_NAME"]);
-  assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false })), ["PDF_XMP_FACTURX_MISSING"]);
+test("rejects a PDF with a wrong attachment name or without Factur-X XMP", async () => {
+  const errorsOf = async (pdf: Buffer) =>
+    (await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors.map((e) => e.code);
+  assert.deepEqual(await errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" })), ["PDF_ATTACHMENT_NAME"]);
+  assert.deepEqual(await errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false })), ["PDF_XMP_FACTURX_MISSING"]);
 });
 
-test("resolves the XMP DocumentType namespace where it is written", () => {
+test("resolves the XMP DocumentType namespace where it is written", async () => {
   const facturx = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";
-  const errorsOf = (description: string) =>
-    extractFacturXFromPdf({
+  const errorsOf = async (description: string) =>
+    (await extractFacturXFromPdf({
       base64: buildSyntheticPdf({
         xml: VALID_EN16931_XML,
         xmp: `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${description}</rdf:RDF></x:xmpmeta>`
       }).toString("base64")
-    }).validation?.errors.map((e) => e.code);
+    })).validation?.errors.map((e) => e.code);
   const missing = ["PDF_XMP_FACTURX_MISSING"];
 
-  assert.deepEqual(errorsOf(`<rdf:Description><DocumentType xmlns="${facturx}">INVOICE</DocumentType></rdf:Description>`), []);
-  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}" fx:DocumentType="INVOICE"/>`), []);
+  assert.deepEqual(await errorsOf(`<rdf:Description><DocumentType xmlns="${facturx}">INVOICE</DocumentType></rdf:Description>`), []);
+  assert.deepEqual(await errorsOf(`<rdf:Description xmlns:fx="${facturx}" fx:DocumentType="INVOICE"/>`), []);
   // The prefix is declared for Factur-X elsewhere, then bound to another namespace where the property is.
   assert.deepEqual(
-    errorsOf(`<rdf:Description xmlns:fx="${facturx}"/><rdf:Description xmlns:fx="urn:other#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`),
+    await errorsOf(`<rdf:Description xmlns:fx="${facturx}"/><rdf:Description xmlns:fx="urn:other#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`),
     missing
   );
   // A default namespace does not apply to an attribute without a prefix.
-  assert.deepEqual(errorsOf(`<rdf:Description xmlns="${facturx}" DocumentType="INVOICE"/>`), missing);
-  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`), missing);
-  assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>Invoice</fx:DocumentType></rdf:Description>`), missing);
+  assert.deepEqual(await errorsOf(`<rdf:Description xmlns="${facturx}" DocumentType="INVOICE"/>`), missing);
+  assert.deepEqual(await errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`), missing);
+  assert.deepEqual(await errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>Invoice</fx:DocumentType></rdf:Description>`), missing);
   for (const value of ["IN<fx:Other>ORDER</fx:Other>VOICE", "IN\0VOICE"]) {
-    assert.deepEqual(errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>${value}</fx:DocumentType></rdf:Description>`), missing);
+    assert.deepEqual(await errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>${value}</fx:DocumentType></rdf:Description>`), missing);
   }
   assert.deepEqual(
-    errorsOf(`<rdf:Description><DocumentType xmlns="urn:factur-x:pdfa:CrossIndustryDocumentOther">INVOICE</DocumentType></rdf:Description>`),
+    await errorsOf(`<rdf:Description><DocumentType xmlns="urn:factur-x:pdfa:CrossIndustryDocumentOther">INVOICE</DocumentType></rdf:Description>`),
     missing
   );
   for (const uri of ["urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#", "urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#"]) {
-    assert.deepEqual(errorsOf(`<rdf:Description xmlns:zf="${uri}" zf:DocumentType="INVOICE"/>`), []);
+    assert.deepEqual(await errorsOf(`<rdf:Description xmlns:zf="${uri}" zf:DocumentType="INVOICE"/>`), []);
   }
 });
 
-test("never skips an amount check, and follows the Schematron VAT margins", () => {
+test("never skips an amount check, and follows the Schematron VAT margins", async () => {
   const wrong = VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "1000.000000001</ram:TaxBasisTotalAmount>");
   assert.ok(codes(wrong).includes("UNREADABLE_AMOUNT"));
   assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "1000.000000000</ram:TaxBasisTotalAmount>")), []);
@@ -387,12 +388,12 @@ test("never skips an amount check, and follows the Schematron VAT margins", () =
   assert.equal(tax("0.75", "0"), true);
 });
 
-test("says so in the French notes when the seller SIREN is missing", () => {
+test("says so in the French notes when the seller SIREN is missing", async () => {
   const xml = VALID_EN16931_XML.replace(/<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320[\s\S]*?<\/ram:SpecifiedLegalOrganization>/, "");
   assert.ok(validateFacturXXml(xml).frenchReadiness.notes.some((note) => note.includes("BT-30")));
 });
 
-test("reports a required amount that is absent instead of skipping its check", () => {
+test("reports a required amount that is absent instead of skipping its check", async () => {
   const without = (pattern: RegExp) => codes(VALID_EN16931_XML.replace(pattern, ""));
   const line = /<ram:SpecifiedTradeSettlementLineMonetarySummation>[\s\S]*?<\/ram:SpecifiedTradeSettlementLineMonetarySummation>/;
   assert.deepEqual(without(line), ["MISSING_BT_131"]);
@@ -410,29 +411,29 @@ test("reports a required amount that is absent instead of skipping its check", (
   assert.deepEqual(without(/<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/), ["MISSING_BG_23"]);
 });
 
-test("decodes PDF literal strings before checking the attachment name", () => {
-  const errorsOf = (filename: string) =>
-    extractFacturXFromPdf({
+test("decodes PDF literal strings before checking the attachment name", async () => {
+  const errorsOf = async (filename: string) =>
+    (await extractFacturXFromPdf({
       base64: buildSyntheticPdf({ xml: VALID_EN16931_XML, filename }).toString("base64")
-    }).validation?.errors.map((e) => e.code);
-  assert.deepEqual(errorsOf("factur\\055x.xml"), []);
-  assert.deepEqual(errorsOf("factur-\\\nx.xml"), []);
-  assert.deepEqual(errorsOf("factur\\055y.xml"), ["PDF_ATTACHMENT_NAME"]);
+    })).validation?.errors.map((e) => e.code);
+  assert.deepEqual(await errorsOf("factur\\055x.xml"), []);
+  assert.deepEqual(await errorsOf("factur-\\\nx.xml"), []);
+  assert.deepEqual(await errorsOf("factur\\055y.xml"), ["PDF_ATTACHMENT_NAME"]);
 });
 
-test("keeps the whole stream dictionary when it nests another one", () => {
+test("keeps the whole stream dictionary when it nests another one", async () => {
   const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
   const data = deflateSync(Buffer.from(xmp));
   const pdf = Buffer.concat([
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /DecodeParms << /Predictor 1 >> /Length ${data.length} >>\nstream\n`, "latin1"),
     data,
-    Buffer.from("\nendstream\nendobj\n")
+    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
-  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+  assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
 
-test("exempts only group and information lines of EXTENDED from BT-131", () => {
+test("exempts only group and information lines of EXTENDED from BT-131", async () => {
   const line = /<ram:IncludedSupplyChainTradeLineItem>[\s\S]*?<\/ram:IncludedSupplyChainTradeLineItem>/;
   const extended = VALID_EN16931_XML.replace("#compliant#urn:factur-x.eu:1p0:en16931", "#conformant#urn:factur-x.eu:1p0:extended");
   const bare = extended.match(line)![0].replace(/<ram:SpecifiedLineTradeSettlement>[\s\S]*?<\/ram:SpecifiedLineTradeSettlement>/, "");
@@ -443,27 +444,27 @@ test("exempts only group and information lines of EXTENDED from BT-131", () => {
   assert.deepEqual(add(withStatus("DETAIL")), ["MISSING_BT_131"]);
 });
 
-test("reads attachment names from PDF objects only, not from stream contents", () => {
+test("reads attachment names from PDF objects only, not from stream contents", async () => {
   const xml = VALID_EN16931_XML.replace("</rsm:CrossIndustryInvoice>", "<!-- /F (factur-x.xml) --></rsm:CrossIndustryInvoice>");
-  const result = extractFacturXFromPdf({ base64: buildSyntheticPdf({ xml, filename: "wrong.xml" }).toString("base64") });
+  const result = await extractFacturXFromPdf({ base64: buildSyntheticPdf({ xml, filename: "wrong.xml" }).toString("base64") });
   assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });
 
-test("takes the XMP the current catalog points to", () => {
-  const errorsOf = (catalog: string) =>
-    extractFacturXFromPdf({
+test("takes the XMP the current catalog points to", async () => {
+  const errorsOf = async (catalog: string) =>
+    (await extractFacturXFromPdf({
       base64: Buffer.concat([
         buildSyntheticPdf({ xml: VALID_EN16931_XML }),
-        Buffer.from(catalog, "latin1")
+        Buffer.from(`${catalog}trailer\n<< /Root 7 0 R >>\n`, "latin1")
       ]).toString("base64")
-    }).validation?.errors.map((e) => e.code);
+    })).validation?.errors.map((e) => e.code);
   const catalog = (entry: string) => `7 0 obj\n<< /Names << >> ${entry} /Type /Catalog >>\nendobj\n`;
-  assert.deepEqual(errorsOf(catalog("/Metadata 2 0 R")), []);
-  assert.deepEqual(errorsOf(catalog("")), ["PDF_XMP_FACTURX_MISSING"]);
-  assert.deepEqual(errorsOf(catalog("/Metadata 2 0 R") + catalog("/Metadata 8 0 R")), ["PDF_XMP_FACTURX_MISSING"]);
+  assert.deepEqual(await errorsOf(catalog("/Metadata 2 0 R")), []);
+  assert.deepEqual(await errorsOf(catalog("")), ["PDF_XMP_FACTURX_MISSING"]);
+  assert.deepEqual(await errorsOf(catalog("/Metadata 2 0 R") + catalog("/Metadata 8 0 R")), ["PDF_XMP_FACTURX_MISSING"]);
 });
 
-test("keeps BR-CO-16 exact in EXTENDED and counts third party amounts", () => {
+test("keeps BR-CO-16 exact in EXTENDED and counts third party amounts", async () => {
   const extended = VALID_EN16931_XML.replace("#compliant#urn:factur-x.eu:1p0:en16931", "#conformant#urn:factur-x.eu:1p0:extended");
   const due = (amount: string) => extended.replace("1200.00</ram:DuePayableAmount>", `${amount}</ram:DuePayableAmount>`);
   assert.deepEqual(codes(due("1199.99")), ["ARITHMETIC_MISMATCH_DUE_PAYABLE"]);
@@ -474,51 +475,51 @@ test("keeps BR-CO-16 exact in EXTENDED and counts third party amounts", () => {
   assert.deepEqual(codes(collected), []);
 });
 
-test("reads only the catalog's own metadata, however long the stream dictionary is", () => {
+test("reads only the catalog's own metadata, however long the stream dictionary is", async () => {
   const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
   const pdf = Buffer.concat([
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML${" ".repeat(2000)}/Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`),
-    Buffer.from("7 0 obj\n<< /ViewerPreferences << /Metadata 2 0 R >> /Type /Catalog /Metadata 9 0 R >>\nendobj\n")
+    Buffer.from("7 0 obj\n<< /ViewerPreferences << /Metadata 2 0 R >> /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
-  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+  assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
 
-test("rejects a line total that no line supports", () => {
+test("rejects a line total that no line supports", async () => {
   const xml = VALID_EN16931_XML.replace(/<ram:IncludedSupplyChainTradeLineItem>[\s\S]*?<\/ram:IncludedSupplyChainTradeLineItem>/, "");
   assert.deepEqual(codes(xml), ["LINE_TOTAL_MISMATCH"]);
 });
 
-test("ignores attachment names written in PDF comments or strings", () => {
+test("ignores attachment names written in PDF comments or strings", async () => {
   const pdf = Buffer.concat([
     buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "wrong.xml" }),
     Buffer.from("% /F (factur-x.xml)\n8 0 obj\n<< /Title (see /F \\(factur-x.xml\\) and /UF (factur-x.xml)) >>\nendobj\n", "latin1")
   ]);
-  const result = extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
   assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });
 
-test("inflates metadata behind a long stream dictionary", () => {
+test("inflates metadata behind a long stream dictionary", async () => {
   const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
   const data = deflateSync(Buffer.from(xmp));
   const pdf = Buffer.concat([
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Filter /FlateDecode${" ".repeat(2000)}/Length ${data.length} >>\nstream\n`),
     data,
-    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\n")
+    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
-  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+  assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
 
-test("follows the trailer root, also into an object stream, and decodes escaped names", () => {
-  const errorsOf = (extra: Buffer[], filename = "factur-x.xml") =>
-    extractFacturXFromPdf({
+test("follows the trailer root, also into an object stream, and decodes escaped names", async () => {
+  const errorsOf = async (extra: Buffer[], filename = "factur-x.xml") =>
+    (await extractFacturXFromPdf({
       base64: Buffer.concat([buildSyntheticPdf({ xml: VALID_EN16931_XML, filename }), ...extra]).toString("base64")
-    }).validation?.errors.map((e) => e.code);
+    })).validation?.errors.map((e) => e.code);
   const orphan = Buffer.from("9 0 obj\n<< /Type /Catalog >>\nendobj\n");
   const trailer = Buffer.from("trailer\n<< /Root 7 0 R >>\n");
   const plain = Buffer.from("7 0 obj\n<< /Type /Catalog /Metad#61ta 2 0 R >>\nendobj\n");
-  assert.deepEqual(errorsOf([plain, orphan, trailer]), []);
+  assert.deepEqual(await errorsOf([plain, orphan, trailer]), []);
   const body = "<< /Type /Catalog /Metadata 2 0 R >>";
   const data = deflateSync(Buffer.from(`7 0 ${body}`));
   const packed = Buffer.concat([
@@ -526,12 +527,12 @@ test("follows the trailer root, also into an object stream, and decodes escaped 
     data,
     Buffer.from("\nendstream\nendobj\n")
   ]);
-  assert.deepEqual(errorsOf([packed, orphan, trailer]), []);
+  assert.deepEqual(await errorsOf([packed, orphan, trailer]), []);
   const escaped = Buffer.from("8 0 obj\n<< /Type /Filespec /#46 (factur-x.xml) >>\nendobj\n");
-  assert.deepEqual(errorsOf([escaped], "wrong.xml"), []);
+  assert.deepEqual(await errorsOf([escaped], "wrong.xml"), []);
 });
 
-test("parses a long run of decimal zeros quickly", () => {
+test("parses a long run of decimal zeros quickly", async () => {
   const xml = VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", `0.${"0".repeat(200000)}1</ram:TaxBasisTotalAmount>`);
   const started = Date.now();
   assert.ok(codes(xml).includes("UNREADABLE_AMOUNT"));

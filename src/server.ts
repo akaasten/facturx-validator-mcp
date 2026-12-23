@@ -90,7 +90,7 @@ export function createFacturXMcpServer(): McpServer {
         };
       }
 
-      const result = extractFacturXFromPdf({ filePath, base64 });
+      const result = await extractFacturXFromPdf({ filePath, base64 });
       return {
         content: [
           {
