@@ -80,8 +80,12 @@ function attachmentNames(document: PDFDocument): string[] {
     if (object instanceof PDFArray) object.asArray().forEach(visit);
     const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : null;
     if (!dict) return;
-    // A file specification without /EF points to an external file, not to an attachment.
-    if (dict.has(PDFName.of("EF"))) {
+    // A file specification without an /EF stream points to an external file, not to an attachment.
+    const embedded = dict.lookup(PDFName.of("EF"));
+    if (
+      embedded instanceof PDFDict &&
+      ["UF", "F"].some((key) => embedded.lookup(PDFName.of(key)) instanceof PDFStream)
+    ) {
       for (const key of ["UF", "F"]) {
         const value = dict.lookup(PDFName.of(key));
         if (value instanceof PDFString || value instanceof PDFHexString) {

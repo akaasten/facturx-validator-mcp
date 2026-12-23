@@ -545,10 +545,12 @@ test("parses a long run of decimal zeros quickly", async () => {
 });
 
 test("does not take an external file reference for an attachment name", async () => {
-  const pdf = Buffer.concat([
-    buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
-    Buffer.from("9 0 obj\n<< /Type /Filespec /F (factur-x.xml) >>\nendobj\n")
-  ]);
-  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
-  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
+  for (const entry of ["", " /EF << >>", " /EF << /F 99 0 R >>"]) {
+    const pdf = Buffer.concat([
+      buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
+      Buffer.from(`9 0 obj\n<< /Type /Filespec /F (factur-x.xml)${entry} >>\nendobj\n`)
+    ]);
+    const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
+    assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
+  }
 });
