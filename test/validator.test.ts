@@ -483,3 +483,29 @@ test("reads only the catalog's own metadata, however long the stream dictionary 
   ]);
   assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
 });
+
+test("rejects a line total that no line supports", () => {
+  const xml = VALID_EN16931_XML.replace(/<ram:IncludedSupplyChainTradeLineItem>[\s\S]*?<\/ram:IncludedSupplyChainTradeLineItem>/, "");
+  assert.deepEqual(codes(xml), ["LINE_TOTAL_MISMATCH"]);
+});
+
+test("ignores attachment names written in PDF comments or strings", () => {
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "wrong.xml" }),
+    Buffer.from("% /F (factur-x.xml)\n8 0 obj\n<< /Title (see /F \\(factur-x.xml\\) and /UF (factur-x.xml)) >>\nendobj\n", "latin1")
+  ]);
+  const result = extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
+});
+
+test("inflates metadata behind a long stream dictionary", () => {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
+  const data = deflateSync(Buffer.from(xmp));
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
+    Buffer.from(`9 0 obj\n<< /Type /Metadata /Filter /FlateDecode${" ".repeat(2000)}/Length ${data.length} >>\nstream\n`),
+    data,
+    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\n")
+  ]);
+  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+});

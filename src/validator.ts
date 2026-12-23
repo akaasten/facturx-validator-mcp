@@ -539,7 +539,9 @@ export function validateFacturXXml(xml: string): ValidationResult {
   if (headerTaxes.some((tax) => !findByPath(tax, "BasisAmount"))) missing("BT-116", "taxable amount in a VAT breakdown");
   if (headerTaxes.some((tax) => !findByPath(tax, "CalculatedAmount"))) missing("BT-117", "VAT amount in a VAT breakdown");
 
-  if (lineTotal !== null && lines.length > 0 && !hasSubLines && lineAmounts.every((a) => a !== null)) {
+  // Where the profile requires lines, a declared sum without any line must still match: zero.
+  const needsLines = ["BASIC", "EN 16931", "EXTENDED"].includes(profile);
+  if (lineTotal !== null && (lines.length > 0 || needsLines) && !hasSubLines && lineAmounts.every((a) => a !== null)) {
     mismatch("LINE_TOTAL_MISMATCH", "BT-106", "BR-CO-10", lineTotal, sum(lineAmounts as bigint[]), "LineTotalAmount", tolerance);
   }
 

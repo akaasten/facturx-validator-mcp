@@ -18,7 +18,6 @@ export interface PdfExtractionResult {
   errors: string[];
 }
 
-const FILENAME_PATTERNS = [/\/(?:UF|F)\s*\(((?:\\[\s\S]|[^()\\])*)\)/g, /\/(?:UF|F)\s*<([0-9A-Fa-f\s]+)>/g];
 const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
 const LEGACY_NAMES = ["zugferd-invoice.xml"];
 const FACTURX_XMP_NAMESPACE = /^urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument:invoice:\d+p\d+#$/;
@@ -89,16 +88,58 @@ function decodePdfTextBytes(bytes: Buffer): string {
   return bytes.toString("latin1");
 }
 
-/** XML file names found in the PDF objects, including compressed object streams. */
-function detectEmbeddedFilenames(pdfText: string): string[] {
+interface PdfObjectFacts {
+  filenames: string[];
+  /** /Metadata of the last catalog written; null when it has none, undefined without a catalog. */
+  metadataId: string | null | undefined;
+}
+
+/**
+ * Reads the keys of PDF dictionaries: comments are skipped and a string is one token, so text
+ * inside them is never taken for a key. A dictionary only owns its direct entries.
+ */
+function readPdfObjects(objects: string): PdfObjectFacts {
   const found = new Set<string>();
-  FILENAME_PATTERNS.forEach((regex, index) => {
-    for (const match of pdfText.matchAll(regex)) {
-      const name = index === 0 ? decodePdfLiteralString(match[1]) : decodePdfHexString(match[1]);
-      if (/\.xml$/i.test(name)) found.add(name);
+  let metadataId: string | null | undefined;
+  const dictionaries: string[][] = [];
+  const tokens = /%[^\r\n]*|<<|>>|<[0-9A-Fa-f\s]*>|\(|\/[^\s()<>[\]{}/%]*|[^\s()<>[\]{}/%]+/g;
+  let previous = "";
+  for (let match = tokens.exec(objects); match; match = tokens.exec(objects)) {
+    let token = match[0];
+    if (token.startsWith("%")) continue;
+    let text: string | null = null;
+    if (token === "(") {
+      let depth = 1;
+      let end = tokens.lastIndex;
+      for (; end < objects.length; end++) {
+        if (objects[end] === "\\") end++;
+        else if (objects[end] === "(") depth++;
+        else if (objects[end] === ")" && --depth === 0) break;
+      }
+      text = decodePdfLiteralString(objects.slice(tokens.lastIndex, end));
+      tokens.lastIndex = end + 1;
+    } else if (token.startsWith("<") && token !== "<<") {
+      text = decodePdfHexString(token.slice(1, -1));
     }
-  });
-  return [...found];
+    if (text !== null) {
+      if ((previous === "/F" || previous === "/UF") && /\.xml$/i.test(text)) found.add(text);
+      token = "()";
+    }
+    if (token === "<<") {
+      dictionaries.push([]);
+    } else if (token === ">>") {
+      const own = dictionaries.pop() ?? [];
+      if (own.some((key, i) => key === "/Type" && own[i + 1] === "/Catalog")) {
+        const i = own.indexOf("/Metadata");
+        metadataId = i !== -1 && own[i + 3] === "R" ? `${own[i + 1]} ${own[i + 2]}` : null;
+      }
+      dictionaries.at(-1)?.push("<<>>");
+    } else {
+      dictionaries.at(-1)?.push(token);
+    }
+    previous = token;
+  }
+  return { filenames: [...found], metadataId };
 }
 
 /** The two PDF-level checks: attachment name and presence of the Factur-X XMP block. */
@@ -222,14 +263,12 @@ function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
     if (dataEnd > dataStart && raw[dataEnd - 1] === "\n") dataEnd--;
     if (dataEnd > dataStart && raw[dataEnd - 1] === "\r") dataEnd--;
 
-    // Grab preceding dictionary (up to 1024 chars back)
-    const dictWindowStart = Math.max(0, streamIdx - 1024);
-    const beforeStream = raw.slice(dictWindowStart, streamIdx);
+    // The dictionary and the object header sit between the previous stream and this one.
+    const beforeStream = raw.slice(searchPos, streamIdx);
     const dictStart = outerDictStart(beforeStream);
     const dict = dictStart !== -1 ? beforeStream.slice(dictStart) : "";
 
-    // The object header may sit further back than the dictionary window: search since the previous stream.
-    const header = [...raw.slice(searchPos, streamIdx).matchAll(/(?<!\d)(\d{1,10})\s+(\d{1,5})\s+obj\b/g)].pop();
+    const header = [...beforeStream.matchAll(/(?<!\d)(\d{1,10})\s+(\d{1,5})\s+obj\b/g)].pop();
 
     candidates.push({
       dict,
@@ -259,31 +298,6 @@ function pdfObjectText(pdfBuffer: Buffer, streams: PdfStreamCandidate[], inflate
     position = stream.end;
   }
   return text + raw.slice(position);
-}
-
-/**
- * The /Metadata reference of the last catalog written (incremental updates append).
- * Returns undefined when no catalog is found, null when the catalog has no metadata.
- */
-function catalogMetadataId(objects: string): string | null | undefined {
-  const catalog = [...objects.matchAll(/\/Type\s*\/Catalog\b/g)].pop();
-  if (!catalog) return undefined;
-  const start = outerDictStart(`${objects.slice(0, catalog.index)}>>`);
-  if (start === -1) return undefined;
-  // Only the catalog's own entries: nested dictionaries are left out.
-  let depth = 0;
-  let own = "";
-  let position = start;
-  const tokens = /<<|>>/g;
-  tokens.lastIndex = start;
-  for (let token = tokens.exec(objects); token; token = tokens.exec(objects)) {
-    if (depth === 1) own += `${objects.slice(position, token.index)} `;
-    position = token.index + 2;
-    depth += token[0] === "<<" ? 1 : -1;
-    if (depth === 0) break;
-  }
-  const reference = /\/Metadata\s+(\d+)\s+(\d+)\s+R\b/.exec(own);
-  return reference ? `${reference[1]} ${reference[2]}` : null;
 }
 
 export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionResult {
@@ -336,13 +350,12 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
   const inflatedOrRaw = (c: PdfStreamCandidate): Buffer =>
     /\/FlateDecode/i.test(c.dict) ? (tryDecompressFlate(c.data) ?? c.data) : c.data;
   const objects = pdfObjectText(pdfBuffer, streams, inflatedOrRaw);
-  const detectedFilenames = detectEmbeddedFilenames(objects);
+  const { filenames: detectedFilenames, metadataId } = readPdfObjects(objects);
   const preferredFilename =
     detectedFilenames.find((name) => FACTURX_NAMES.includes(name.toLowerCase())) ??
     detectedFilenames[0] ??
     null;
   // Only the document-level metadata counts. Without a readable catalog, any metadata stream does.
-  const metadataId = catalogMetadataId(objects);
   const documentMetadata =
     metadataId === undefined
       ? streams.filter((c) => /\/Metadata/.test(c.dict))
