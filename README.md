@@ -145,6 +145,7 @@ Checks performed:
   - `BT-110`: Tax total TVA (`TaxTotalAmount`)
   - `BT-112`: Grand total TTC (`GrandTotalAmount`)
 - Amount rules, compared to the cent: `BR-CO-10` (sum of lines), `BR-CO-13` (tax basis), `BR-CO-14` (VAT total), `BR-CO-15` (`HT + TVA = TTC`), `BR-CO-16` (amount due). `EXTENDED` allows 0.01 per line, allowance or charge.
+- Required amounts: an absent `BT-106`, `BT-116`, `BT-117` or `BT-131`, or an absent VAT breakdown (`BR-CO-18`), is an error, not a skipped check.
 - VAT breakdown: `BR-CO-17` (category VAT, with the 1 unit margin of the official Schematron) and `BR-E-10` (exemption reason)
 - French 2026-2027 readiness signals (9-digit SIREN Luhn validation when applicable, buyer SIREN `BT-47` check, profile: only `EN 16931` and `EXTENDED` are allowed for the reform, `BASIC WL` is tolerated until 1 September 2027 according to [FNFE-MPE](https://fnfe-mpe.org/factur-x/)).
 

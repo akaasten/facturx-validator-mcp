@@ -504,6 +504,28 @@ export function validateFacturXXml(xml: string): ValidationResult {
   const hasSubLines = lines.some((line) =>
     findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")
   );
+  // A required amount that is absent is an error too: without it the checks below would be skipped.
+  const missing = (bt: string, what: string) => {
+    errors.push({
+      code: `MISSING_${bt.replace("-", "_")}`,
+      severity: "error",
+      bt,
+      message: `Missing ${what} (${bt}).`
+    });
+    mathCheckPassed = false;
+  };
+  if (lines.length > 0) {
+    if (!findByPath(summation, "LineTotalAmount")) missing("BT-106", "sum of invoice line net amounts");
+    if (!hasSubLines && lines.some((line) => !findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))) {
+      missing("BT-131", "net amount on at least one invoice line");
+    }
+  }
+  if (headerTaxes.length === 0 && ["BASIC WL", "BASIC", "EN 16931", "EXTENDED"].includes(profile)) {
+    missing("BG-23", "VAT breakdown, required by BR-CO-18");
+  }
+  if (headerTaxes.some((tax) => !findByPath(tax, "BasisAmount"))) missing("BT-116", "taxable amount in a VAT breakdown");
+  if (headerTaxes.some((tax) => !findByPath(tax, "CalculatedAmount"))) missing("BT-117", "VAT amount in a VAT breakdown");
+
   if (lineTotal !== null && lines.length > 0 && !hasSubLines && lineAmounts.every((a) => a !== null)) {
     mismatch("LINE_TOTAL_MISMATCH", "BT-106", "BR-CO-10", lineTotal, sum(lineAmounts as bigint[]), "LineTotalAmount");
   }

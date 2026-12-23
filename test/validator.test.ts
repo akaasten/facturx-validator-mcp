@@ -63,6 +63,7 @@ const VALID_EN16931_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <ram:ApplicableHeaderTradeDelivery />
     <ram:ApplicableHeaderTradeSettlement>
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:ApplicableTradeTax><ram:CalculatedAmount>200.00</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>20</ram:RateApplicablePercent></ram:ApplicableTradeTax>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
         <ram:LineTotalAmount>1000.00</ram:LineTotalAmount>
         <ram:TaxBasisTotalAmount>1000.00</ram:TaxBasisTotalAmount>
@@ -310,8 +311,8 @@ test("compares totals to the cent (BR-CO-15)", () => {
 test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", () => {
   const tax = (amount: string, category = "S", rate = "20") =>
     VALID_EN16931_XML.replace(
-      "<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>",
-      `<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>${category}</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+      /<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/,
+      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>${category}</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
     );
   assert.deepEqual(codes(tax("200.00")), []);
   assert.deepEqual(codes(tax("202.00")), ["VAT_TOTAL_MISMATCH", "VAT_CATEGORY_MISMATCH"]);
@@ -376,8 +377,8 @@ test("never skips an amount check, and follows the Schematron VAT margins", () =
   assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "1000.000000000</ram:TaxBasisTotalAmount>")), []);
   const tax = (amount: string, rate: string) =>
     codes(VALID_EN16931_XML.replace(
-      "<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>",
-      `<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+      /<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/,
+      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
     )).includes("VAT_CATEGORY_MISMATCH");
   assert.ok(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "</ram:TaxBasisTotalAmount>")).includes("UNREADABLE_AMOUNT"));
   assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "+1000.</ram:TaxBasisTotalAmount>")), []);
@@ -389,4 +390,24 @@ test("never skips an amount check, and follows the Schematron VAT margins", () =
 test("says so in the French notes when the seller SIREN is missing", () => {
   const xml = VALID_EN16931_XML.replace(/<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320[\s\S]*?<\/ram:SpecifiedLegalOrganization>/, "");
   assert.ok(validateFacturXXml(xml).frenchReadiness.notes.some((note) => note.includes("BT-30")));
+});
+
+test("reports a required amount that is absent instead of skipping its check", () => {
+  const without = (pattern: RegExp) => codes(VALID_EN16931_XML.replace(pattern, ""));
+  const line = /<ram:SpecifiedTradeSettlementLineMonetarySummation>[\s\S]*?<\/ram:SpecifiedTradeSettlementLineMonetarySummation>/;
+  assert.deepEqual(without(line), ["MISSING_BT_131"]);
+  assert.deepEqual(without(/<ram:LineTotalAmount>1000\.00<\/ram:LineTotalAmount>(?=\s*<ram:TaxBasis)/), ["MISSING_BT_106"]);
+  assert.deepEqual(without(/<ram:CalculatedAmount>.*?<\/ram:CalculatedAmount>/), ["MISSING_BT_117"]);
+  assert.deepEqual(without(/<ram:BasisAmount>.*?<\/ram:BasisAmount>/), ["MISSING_BT_116"]);
+  assert.deepEqual(without(/<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/), ["MISSING_BG_23"]);
+});
+
+test("decodes PDF literal strings before checking the attachment name", () => {
+  const errorsOf = (filename: string) =>
+    extractFacturXFromPdf({
+      base64: buildSyntheticPdf({ xml: VALID_EN16931_XML, filename }).toString("base64")
+    }).validation?.errors.map((e) => e.code);
+  assert.deepEqual(errorsOf("factur\\055x.xml"), []);
+  assert.deepEqual(errorsOf("factur-\\\nx.xml"), []);
+  assert.deepEqual(errorsOf("factur\\055y.xml"), ["PDF_ATTACHMENT_NAME"]);
 });

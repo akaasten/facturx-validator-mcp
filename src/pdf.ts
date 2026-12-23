@@ -18,7 +18,7 @@ export interface PdfExtractionResult {
   errors: string[];
 }
 
-const FILENAME_PATTERNS = [/\/(?:UF|F)\s*\(([^()]*)\)/g, /\/(?:UF|F)\s*<([0-9A-Fa-f\s]+)>/g];
+const FILENAME_PATTERNS = [/\/(?:UF|F)\s*\(((?:\\[\s\S]|[^()\\])*)\)/g, /\/(?:UF|F)\s*<([0-9A-Fa-f\s]+)>/g];
 const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
 const LEGACY_NAMES = ["zugferd-invoice.xml"];
 const FACTURX_XMP_NAMESPACE = /^urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument:invoice:\d+p\d+#$/;
@@ -62,7 +62,22 @@ function hasFacturXDescription(xmp: string): boolean {
 function decodePdfHexString(hex: string): string {
   const clean = hex.replace(/\s+/g, "");
   if (clean.length % 2 !== 0) return "";
-  const bytes = Buffer.from(clean, "hex");
+  return decodePdfTextBytes(Buffer.from(clean, "hex"));
+}
+
+const PDF_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" };
+
+/** Resolves the escapes of a PDF literal string: octal codes, control characters, line continuations. */
+function decodePdfLiteralString(raw: string): string {
+  const bytes = raw.replace(/\\(\r\n|[\r\n]|[0-7]{1,3}|[\s\S])/g, (_, escape: string) => {
+    if (/^[\r\n]/.test(escape)) return "";
+    if (/^[0-7]/.test(escape)) return String.fromCharCode(parseInt(escape, 8) & 0xff);
+    return PDF_ESCAPES[escape] ?? escape;
+  });
+  return decodePdfTextBytes(Buffer.from(bytes, "latin1"));
+}
+
+function decodePdfTextBytes(bytes: Buffer): string {
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
     // UTF-16BE BOM
     let out = "";
@@ -79,7 +94,7 @@ function detectEmbeddedFilenames(pdfText: string): string[] {
   const found = new Set<string>();
   FILENAME_PATTERNS.forEach((regex, index) => {
     for (const match of pdfText.matchAll(regex)) {
-      const name = index === 0 ? match[1] : decodePdfHexString(match[1]);
+      const name = index === 0 ? decodePdfLiteralString(match[1]) : decodePdfHexString(match[1]);
       if (/\.xml$/i.test(name)) found.add(name);
     }
   });
