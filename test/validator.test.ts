@@ -591,3 +591,17 @@ test("requires the VAT rate and takes XMP properties of the document only", asyn
   assert.deepEqual(await errorsOf(invoice("uuid:1")), []);
   assert.deepEqual(await errorsOf(`<rdf:Description rdf:about=""/>${invoice("urn:other")}`), ["PDF_XMP_FACTURX_MISSING"]);
 });
+
+test("rounds computed totals to the cent and keeps attachment names when XMP cannot be decoded", async () => {
+  const fraction = VALID_EN16931_XML.replace(/(<ram:SpecifiedTradeSettlementLineMonetarySummation>\s*<ram:LineTotalAmount>)1000\.00/, "$11000.004");
+  assert.notEqual(fraction, VALID_EN16931_XML);
+  assert.deepEqual(validateFacturXXml(fraction).errors, []);
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
+    Buffer.from("9 0 obj\n<< /Type /Metadata /Filter /Unknown /Length 1 >>\nstream\nx\nendstream\nendobj\n"),
+    Buffer.from("7 0 obj\n<< /Type /Catalog /AF [3 0 R] /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
+  ]);
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  assert.equal(result.embeddedFilename, "factur-x.xml");
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_XMP_FACTURX_MISSING"]);
+});

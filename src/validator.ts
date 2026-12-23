@@ -8,7 +8,7 @@ import {
   getText,
   parseXml
 } from "./xml.js";
-import { CENT, ONE, abs, formatAmount, sum, toAmount, vatOf } from "./amounts.js";
+import { CENT, ONE, abs, formatAmount, roundToCent, sum, toAmount, vatOf } from "./amounts.js";
 
 export interface ValidationIssue {
   code: string;
@@ -495,7 +495,9 @@ export function validateFacturXXml(xml: string): ValidationResult {
     mathCheckPassed = false;
   }
   // In EXTENDED only BR-CO-10, 13 and 15 have a tolerance; BR-CO-14 and 16 stay exact.
-  const mismatch = (code: string, bt: string, rule: string, declared: bigint, expected: bigint, what: string, margin = 0n) => {
+  const mismatch = (code: string, bt: string, rule: string, declared: bigint, computed: bigint, what: string, margin = 0n) => {
+    // As in the official Schematron, a computed total is rounded to the cent before the comparison.
+    const expected = roundToCent(computed);
     if (abs(declared - expected) <= margin) return;
     errors.push({
       code,

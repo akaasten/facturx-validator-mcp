@@ -115,7 +115,12 @@ function attachmentNames(document: PDFDocument): string[] {
 function documentHasFacturXXmp(document: PDFDocument): boolean {
   const metadata = document.catalog.lookup(PDFName.of("Metadata"));
   if (!(metadata instanceof PDFRawStream)) return false;
-  return hasFacturXDescription(Buffer.from(decodePDFRawStream(metadata).decode()).toString("utf8"));
+  // Metadata that cannot be decoded is missing metadata: the attachment names still count.
+  try {
+    return hasFacturXDescription(Buffer.from(decodePDFRawStream(metadata).decode()).toString("utf8"));
+  } catch {
+    return false;
+  }
 }
 
 /** Returns null when the PDF structure cannot be read. */
