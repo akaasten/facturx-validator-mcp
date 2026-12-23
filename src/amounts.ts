@@ -26,15 +26,21 @@ export const sum = (values: bigint[]): bigint => values.reduce((total, v) => tot
 
 /** Rounds to the cent, half up, like round() in the official Schematron. */
 export function roundToCent(value: bigint): bigint {
-  const shifted = value + CENT / 2n;
-  let quotient = shifted / CENT;
-  if (shifted % CENT < 0n) quotient -= 1n;
+  return roundRatio(value, 1n);
+}
+
+/** Rounds `numerator / denominator` to the cent in one step, so that no digit is lost before rounding. */
+function roundRatio(numerator: bigint, denominator: bigint): bigint {
+  const step = CENT * denominator;
+  const shifted = numerator + step / 2n;
+  let quotient = shifted / step;
+  if (shifted % step < 0n) quotient -= 1n;
   return quotient * CENT;
 }
 
 /** VAT for a taxable base and a rate in percent, rounded to the cent. */
 export function vatOf(basis: bigint, rate: bigint): bigint {
-  return roundToCent((basis * rate) / (100n * UNIT));
+  return roundRatio(basis * rate, 100n * UNIT);
 }
 
 export function formatAmount(value: bigint): string {

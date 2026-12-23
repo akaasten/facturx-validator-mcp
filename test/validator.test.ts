@@ -590,6 +590,8 @@ test("requires the VAT rate and takes XMP properties of the document only", asyn
   const invoice = (about: string) => `<rdf:Description rdf:about="${about}" fx:DocumentType="INVOICE"/>`;
   assert.deepEqual(await errorsOf(invoice("uuid:1")), []);
   assert.deepEqual(await errorsOf(`<rdf:Description rdf:about=""/>${invoice("urn:other")}`), ["PDF_XMP_FACTURX_MISSING"]);
+  const masked = `<rdf:Description rdf:about=""/><rdf:Description xmlns:o="urn:o" o:about="" rdf:about="urn:other" fx:DocumentType="INVOICE"/>`;
+  assert.deepEqual(await errorsOf(masked), ["PDF_XMP_FACTURX_MISSING"]);
 });
 
 test("rounds computed totals to the cent and keeps attachment names when XMP cannot be decoded", async () => {
