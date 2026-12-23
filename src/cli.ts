@@ -84,7 +84,7 @@ function printHumanReport(
     `  Grand Total TTC (BT-112): ${formatAmount(validation.totals.grandTotalAmount, cur)}`
   );
   console.log(
-    `  HT + TVA = TTC check:   ${validation.totals.mathCheckPassed ? "PASS" : "FAIL"}`
+    `  Amount checks:          ${validation.totals.mathCheckPassed ? "PASS" : "FAIL"}`
   );
 
   if (validation.errors.length > 0) {

@@ -24,20 +24,22 @@ export interface PdfEnvelope {
 
 export const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
 export const LEGACY_NAMES = ["zugferd-invoice.xml"];
+const RDF_NAMESPACE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const FACTURX_XMP_NAMESPACE = /^urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument:invoice:\d+p\d+#$/;
 
-/** An INVOICE DocumentType in the Factur-X namespace, resolved where it is written (prefixed or default). */
+/**
+ * An INVOICE DocumentType in the Factur-X namespace, resolved where it is written (prefixed or default).
+ * XMP properties belong to an rdf:Description of rdf:RDF, as its attributes or direct children.
+ */
 function hasFacturXDescription(xmp: string): boolean {
-  const isDocumentType = (name: string, value: string, scope: Map<string, string>, fallback: string): boolean => {
+  const namespaceOf = (name: string, scope: Map<string, string>): string => {
     const colon = name.indexOf(":");
-    const uri = scope.get(colon === -1 ? fallback : name.slice(0, colon)) ?? "";
-    return (
-      name.slice(colon + 1) === "DocumentType" &&
-      FACTURX_XMP_NAMESPACE.test(uri) &&
-      value.trim() === "INVOICE"
-    );
+    return scope.get(colon === -1 ? "" : name.slice(0, colon)) ?? "";
   };
-  const visit = (node: XmlNode, inherited: Map<string, string>): boolean => {
+  const localOf = (name: string): string => name.slice(name.indexOf(":") + 1);
+  const isDocumentType = (name: string, value: string, scope: Map<string, string>): boolean =>
+    localOf(name) === "DocumentType" && FACTURX_XMP_NAMESPACE.test(namespaceOf(name, scope)) && value.trim() === "INVOICE";
+  const bind = (node: XmlNode, inherited: Map<string, string>): Map<string, string> => {
     // Copy the bindings only where an element declares some, so that large packets stay cheap.
     let scope = inherited;
     for (const [name, value] of Object.entries(node.attributes)) {
@@ -45,12 +47,21 @@ function hasFacturXDescription(xmp: string): boolean {
       if (scope === inherited) scope = new Map(inherited);
       scope.set(name.slice(6), value);
     }
-    return (
-      (node.children.length === 0 && isDocumentType(node.name, node.text, scope, "")) ||
-      // An attribute without a prefix has no namespace, even under a default declaration.
-      Object.entries(node.attributes).some(([name, value]) => name.includes(":") && isDocumentType(name, value, scope, "")) ||
-      node.children.some((child) => visit(child, scope))
-    );
+    return scope;
+  };
+  const isRdf = (node: XmlNode, local: string, scope: Map<string, string>): boolean =>
+    localOf(node.name) === local && namespaceOf(node.name, scope) === RDF_NAMESPACE;
+  const describes = (node: XmlNode, scope: Map<string, string>): boolean =>
+    // An attribute without a prefix has no namespace, even under a default declaration.
+    Object.entries(node.attributes).some(([name, value]) => name.includes(":") && isDocumentType(name, value, scope)) ||
+    node.children.some((child) => child.children.length === 0 && isDocumentType(child.name, child.text, bind(child, scope)));
+  const visit = (node: XmlNode, inherited: Map<string, string>): boolean => {
+    const scope = bind(node, inherited);
+    if (!isRdf(node, "RDF", scope)) return node.children.some((child) => visit(child, scope));
+    return node.children.some((child) => {
+      const childScope = bind(child, scope);
+      return isRdf(child, "Description", childScope) && describes(child, childScope);
+    });
   };
   // Only trailing padding is dropped. A backward scan: a regex anchored at the end is quadratic on padded packets.
   let end = xmp.length;

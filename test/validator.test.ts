@@ -356,6 +356,9 @@ test("resolves the XMP DocumentType namespace where it is written", async () => 
     await errorsOf(`<rdf:Description xmlns:fx="${facturx}"/><rdf:Description xmlns:fx="urn:other#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`),
     missing
   );
+  // Outside an rdf:Description, the property is not an XMP property.
+  const outside = `<fx:DocumentType xmlns:fx="${facturx}">INVOICE</fx:DocumentType>`;
+  assert.deepEqual(await errorsOf(outside), missing);
   // A default namespace does not apply to an attribute without a prefix.
   assert.deepEqual(await errorsOf(`<rdf:Description xmlns="${facturx}" DocumentType="INVOICE"/>`), missing);
   assert.deepEqual(await errorsOf(`<rdf:Description xmlns:fx="${facturx}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`), missing);
