@@ -32,7 +32,8 @@ function checkEnvelope(envelope: PdfEnvelope | null, validation: ValidationResul
   const errors = [...validation.errors];
   const warnings = [...validation.warnings];
   const lower = filenames.map((name) => name.toLowerCase());
-  if (!lower.some((name) => FACTURX_NAMES.includes(name))) {
+  // The prescribed names are case-sensitive; the legacy ZUGFeRD name is matched in any case.
+  if (!filenames.some((name) => FACTURX_NAMES.includes(name))) {
     if (lower.some((name) => LEGACY_NAMES.includes(name))) {
       warnings.push({
         code: "PDF_LEGACY_ATTACHMENT_NAME",
@@ -198,7 +199,7 @@ export async function extractFacturXFromPdf(input: PdfExtractionInput): Promise<
   const envelope = await readPdfEnvelope(pdfBuffer);
   const detectedFilenames = envelope?.filenames ?? [];
   const preferredFilename =
-    detectedFilenames.find((name) => FACTURX_NAMES.includes(name.toLowerCase())) ??
+    detectedFilenames.find((name) => FACTURX_NAMES.includes(name)) ??
     detectedFilenames[0] ??
     null;
   const check = (xml: string): ValidationResult => checkEnvelope(envelope, validateFacturXXml(xml));

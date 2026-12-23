@@ -59,7 +59,16 @@ function hasFacturXDescription(xmp: string): boolean {
   const visit = (node: XmlNode, inherited: Map<string, string>): boolean => {
     const scope = bind(node, inherited);
     if (!isRdf(node, "RDF", scope)) return node.children.some((child) => visit(child, scope));
-    const descriptions = node.children.filter((child) => isRdf(child, "Description", bind(child, scope)));
+    // A blank node (rdf:nodeID) is another resource, never the document.
+    const isBlank = (child: XmlNode): boolean => {
+      const childScope = bind(child, scope);
+      return Object.keys(child.attributes).some(
+        (name) => name.includes(":") && localOf(name) === "nodeID" && namespaceOf(name, childScope) === RDF_NAMESPACE
+      );
+    };
+    const descriptions = node.children.filter(
+      (child) => isRdf(child, "Description", bind(child, scope)) && !isBlank(child)
+    );
     // The document is the empty subject, or the one subject that every description names.
     // rdf:about itself: the parser's local-name alias could come from another namespace.
     const subject = (child: XmlNode): string => {

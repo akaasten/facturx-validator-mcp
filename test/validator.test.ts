@@ -592,6 +592,11 @@ test("requires the VAT rate and takes XMP properties of the document only", asyn
   assert.deepEqual(await errorsOf(`<rdf:Description rdf:about=""/>${invoice("urn:other")}`), ["PDF_XMP_FACTURX_MISSING"]);
   const masked = `<rdf:Description rdf:about=""/><rdf:Description xmlns:o="urn:o" o:about="" rdf:about="urn:other" fx:DocumentType="INVOICE"/>`;
   assert.deepEqual(await errorsOf(masked), ["PDF_XMP_FACTURX_MISSING"]);
+  const blank = `<rdf:Description rdf:about=""/><rdf:Description rdf:nodeID="other" fx:DocumentType="INVOICE"/>`;
+  assert.deepEqual(await errorsOf(blank), ["PDF_XMP_FACTURX_MISSING"]);
+  const upper = buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "Factur-X.xml" });
+  const result = await extractFacturXFromPdf({ base64: upper.toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });
 
 test("rounds computed totals to the cent and keeps attachment names when XMP cannot be decoded", async () => {
