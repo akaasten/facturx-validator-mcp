@@ -564,3 +564,14 @@ test("ignores a file specification the current catalog no longer lists", async (
   const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
   assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });
+
+test("takes /UF over /F, and BT-110 in the invoice currency only", async () => {
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
+    Buffer.from("3 0 obj\n<< /Type /Filespec /F (factur-x.xml) /UF (facture.xml) /EF << /F 4 0 R >> >>\nendobj\n")
+  ]);
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
+  const foreign = validateFacturXXml(VALID_EN16931_XML.replace('currencyID="EUR"', 'currencyID="USD"'));
+  assert.deepEqual(foreign.errors.map((e) => e.code), ["MISSING_OR_INVALID_BT_110"]);
+});

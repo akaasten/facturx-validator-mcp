@@ -142,8 +142,9 @@ function selectTaxTotalNode(
     );
     if (exactCurrency) return exactCurrency;
   }
+  // With a known invoice currency, an amount in another currency is not BT-110.
   const withoutCurrency = candidates.find((node) => !node.attributes.currencyID);
-  return withoutCurrency ?? candidates[0];
+  return withoutCurrency ?? (currencyCode ? undefined : candidates[0]);
 }
 
 function emptyResult(errors: ValidationIssue[]): ValidationResult {

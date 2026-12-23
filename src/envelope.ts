@@ -83,7 +83,8 @@ function attachmentNames(document: PDFDocument): string[] {
   const seen = new Set<PDFObject>();
   const pending: PDFObject[] = [document.catalog];
   const visit = (object: PDFObject): void => {
-    if (object instanceof PDFArray) pending.push(...object.asArray());
+    // One entry at a time: spreading a large array would exceed the argument limit.
+    if (object instanceof PDFArray) for (const item of object.asArray()) pending.push(item);
     const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : null;
     if (!dict) return;
     const embedded = dict.lookup(PDFName.of("EF"));
@@ -91,15 +92,14 @@ function attachmentNames(document: PDFDocument): string[] {
       embedded instanceof PDFDict &&
       ["UF", "F"].some((key) => embedded.lookup(PDFName.of(key)) instanceof PDFStream)
     ) {
-      for (const key of ["UF", "F"]) {
-        const value = dict.lookup(PDFName.of(key));
-        if (value instanceof PDFString || value instanceof PDFHexString) {
-          const name = value.decodeText();
-          if (/\.xml$/i.test(name)) found.add(name);
-        }
+      // One name per specification: readers take /UF, and /F only without it.
+      const value = dict.lookup(PDFName.of("UF")) ?? dict.lookup(PDFName.of("F"));
+      if (value instanceof PDFString || value instanceof PDFHexString) {
+        const name = value.decodeText();
+        if (/\.xml$/i.test(name)) found.add(name);
       }
     }
-    pending.push(...dict.values());
+    for (const value of dict.values()) pending.push(value);
   };
   while (pending.length > 0) {
     const next = pending.pop()!;
