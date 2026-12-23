@@ -419,3 +419,26 @@ test("decodes PDF literal strings before checking the attachment name", () => {
   assert.deepEqual(errorsOf("factur-\\\nx.xml"), []);
   assert.deepEqual(errorsOf("factur\\055y.xml"), ["PDF_ATTACHMENT_NAME"]);
 });
+
+test("keeps the whole stream dictionary when it nests another one", () => {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
+  const data = deflateSync(Buffer.from(xmp));
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
+    Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /DecodeParms << /Predictor 1 >> /Length ${data.length} >>\nstream\n`, "latin1"),
+    data,
+    Buffer.from("\nendstream\nendobj\n")
+  ]);
+  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+});
+
+test("exempts only group and information lines of EXTENDED from BT-131", () => {
+  const line = /<ram:IncludedSupplyChainTradeLineItem>[\s\S]*?<\/ram:IncludedSupplyChainTradeLineItem>/;
+  const extended = VALID_EN16931_XML.replace("#compliant#urn:factur-x.eu:1p0:en16931", "#conformant#urn:factur-x.eu:1p0:extended");
+  const bare = extended.match(line)![0].replace(/<ram:SpecifiedLineTradeSettlement>[\s\S]*?<\/ram:SpecifiedLineTradeSettlement>/, "");
+  const withStatus = (status: string) => bare.replace("</ram:LineID>", `</ram:LineID><ram:LineStatusReasonCode>${status}</ram:LineStatusReasonCode>`);
+  const add = (extra: string) => codes(extended.replace(line, (first) => first + extra));
+  assert.deepEqual(add(withStatus("INFORMATION")), []);
+  assert.deepEqual(add(withStatus("INFORMATION") + bare), ["MISSING_BT_131"]);
+  assert.deepEqual(add(withStatus("DETAIL")), ["MISSING_BT_131"]);
+});

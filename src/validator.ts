@@ -501,9 +501,11 @@ export function validateFacturXXml(xml: string): ValidationResult {
     amountOf(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount")
   );
   // EXTENDED sub-lines (group and information lines) are not summed by this tool.
-  const hasSubLines = profile === "EXTENDED" && lines.some((line) =>
-    ["GROUP", "DETAIL", "INFORMATION"].includes(getText(findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")) ?? "")
-  );
+  const lineStatus = (line: XmlNode): string =>
+    profile === "EXTENDED"
+      ? getText(findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")) ?? ""
+      : "";
+  const hasSubLines = lines.some((line) => ["GROUP", "DETAIL", "INFORMATION"].includes(lineStatus(line)));
   // A required amount that is absent is an error too: without it the checks below would be skipped.
   const missing = (bt: string, what: string) => {
     errors.push({
@@ -521,7 +523,8 @@ export function validateFacturXXml(xml: string): ValidationResult {
   }
   if (!findByPath(summation, "DuePayableAmount")) missing("BT-115", "amount due for payment");
   if (lines.length > 0) {
-    if (!hasSubLines && lines.some((line) => !findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))) {
+    // Group and information lines of EXTENDED may carry no amount of their own.
+    if (lines.some((line) => !["GROUP", "INFORMATION"].includes(lineStatus(line)) && !findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))) {
       missing("BT-131", "net amount on at least one invoice line");
     }
   }

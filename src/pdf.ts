@@ -174,6 +174,16 @@ interface PdfStreamCandidate {
   data: Buffer;
 }
 
+/** Start of the dictionary that closes last, so that nested ones (/DecodeParms << ... >>) stay inside it. */
+function outerDictStart(text: string): number {
+  let depth = 0;
+  for (const token of [...text.matchAll(/<<|>>/g)].reverse()) {
+    depth += token[0] === ">>" ? 1 : -1;
+    if (depth === 0) return token.index;
+  }
+  return text.lastIndexOf("<<");
+}
+
 function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
   const raw = pdfBuffer.toString("latin1");
   const candidates: PdfStreamCandidate[] = [];
@@ -210,7 +220,7 @@ function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
     // Grab preceding dictionary (up to 1024 chars back)
     const dictWindowStart = Math.max(0, streamIdx - 1024);
     const beforeStream = raw.slice(dictWindowStart, streamIdx);
-    const dictStart = beforeStream.lastIndexOf("<<");
+    const dictStart = outerDictStart(beforeStream);
     const dict = dictStart !== -1 ? beforeStream.slice(dictStart) : "";
 
     candidates.push({
