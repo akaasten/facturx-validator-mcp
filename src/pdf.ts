@@ -172,6 +172,11 @@ function tryDecompressFlate(bytes: Buffer): Buffer | null {
 interface PdfStreamCandidate {
   dict: string;
   data: Buffer;
+  /** Object number and generation, e.g. "12 0". */
+  id: string;
+  /** Position of the raw data in the file. */
+  start: number;
+  end: number;
 }
 
 /** Start of the dictionary that closes last, so that nested ones (/DecodeParms << ... >>) stay inside it. */
@@ -223,15 +228,60 @@ function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
     const dictStart = outerDictStart(beforeStream);
     const dict = dictStart !== -1 ? beforeStream.slice(dictStart) : "";
 
+    const header = [...beforeStream.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)].pop();
+
     candidates.push({
       dict,
-      data: pdfBuffer.subarray(dataStart, dataEnd)
+      data: pdfBuffer.subarray(dataStart, dataEnd),
+      id: header ? `${header[1]} ${header[2]}` : "",
+      start: dataStart,
+      end: dataEnd
     });
 
     searchPos = endStreamIdx + 9;
   }
 
   return candidates;
+}
+
+/**
+ * The PDF objects as text, in file order: stream data is left out (it is not PDF syntax), except
+ * object streams, which are inflated in place.
+ */
+function pdfObjectText(pdfBuffer: Buffer, streams: PdfStreamCandidate[], inflate: (c: PdfStreamCandidate) => Buffer): string {
+  const raw = pdfBuffer.toString("latin1");
+  let text = "";
+  let position = 0;
+  for (const stream of streams) {
+    text += raw.slice(position, stream.start);
+    if (/\/ObjStm/.test(stream.dict)) text += `\n${inflate(stream).toString("latin1")}\n`;
+    position = stream.end;
+  }
+  return text + raw.slice(position);
+}
+
+/**
+ * The /Metadata reference of the last catalog written (incremental updates append).
+ * Returns undefined when no catalog is found, null when the catalog has no metadata.
+ */
+function catalogMetadataId(objects: string): string | null | undefined {
+  const catalog = [...objects.matchAll(/\/Type\s*\/Catalog\b/g)].pop();
+  if (!catalog) return undefined;
+  const start = outerDictStart(`${objects.slice(0, catalog.index)}>>`);
+  if (start === -1) return undefined;
+  let depth = 0;
+  let end = objects.length;
+  const tokens = /<<|>>/g;
+  tokens.lastIndex = start;
+  for (let token = tokens.exec(objects); token; token = tokens.exec(objects)) {
+    depth += token[0] === "<<" ? 1 : -1;
+    if (depth === 0) {
+      end = token.index;
+      break;
+    }
+  }
+  const reference = /\/Metadata\s+(\d+)\s+(\d+)\s+R\b/.exec(objects.slice(start, end));
+  return reference ? `${reference[1]} ${reference[2]}` : null;
 }
 
 export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionResult {
@@ -283,19 +333,19 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
 
   const inflatedOrRaw = (c: PdfStreamCandidate): Buffer =>
     /\/FlateDecode/i.test(c.dict) ? (tryDecompressFlate(c.data) ?? c.data) : c.data;
-  const objectStreams = streams
-    .filter((c) => /\/ObjStm/.test(c.dict))
-    .map((c) => inflatedOrRaw(c).toString("latin1"));
-  const detectedFilenames = detectEmbeddedFilenames(
-    [pdfBuffer.toString("latin1"), ...objectStreams].join("\n")
-  );
+  const objects = pdfObjectText(pdfBuffer, streams, inflatedOrRaw);
+  const detectedFilenames = detectEmbeddedFilenames(objects);
   const preferredFilename =
     detectedFilenames.find((name) => FACTURX_NAMES.includes(name.toLowerCase())) ??
     detectedFilenames[0] ??
     null;
-  const hasFacturXXmp = streams.some(
-    (c) => /\/Metadata/.test(c.dict) && hasFacturXDescription(inflatedOrRaw(c).toString("utf8"))
-  );
+  // Only the document-level metadata counts. Without a readable catalog, any metadata stream does.
+  const metadataId = catalogMetadataId(objects);
+  const documentMetadata =
+    metadataId === undefined
+      ? streams.filter((c) => /\/Metadata/.test(c.dict))
+      : streams.filter((c) => c.id === metadataId).slice(-1);
+  const hasFacturXXmp = documentMetadata.some((c) => hasFacturXDescription(inflatedOrRaw(c).toString("utf8")));
   const check = (xml: string): ValidationResult =>
     checkEnvelope(detectedFilenames, hasFacturXXmp, validateFacturXXml(xml));
 

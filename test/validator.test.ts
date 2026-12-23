@@ -442,3 +442,23 @@ test("exempts only group and information lines of EXTENDED from BT-131", () => {
   assert.deepEqual(add(withStatus("INFORMATION") + bare), ["MISSING_BT_131"]);
   assert.deepEqual(add(withStatus("DETAIL")), ["MISSING_BT_131"]);
 });
+
+test("reads attachment names from PDF objects only, not from stream contents", () => {
+  const xml = VALID_EN16931_XML.replace("</rsm:CrossIndustryInvoice>", "<!-- /F (factur-x.xml) --></rsm:CrossIndustryInvoice>");
+  const result = extractFacturXFromPdf({ base64: buildSyntheticPdf({ xml, filename: "wrong.xml" }).toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
+});
+
+test("takes the XMP the current catalog points to", () => {
+  const errorsOf = (catalog: string) =>
+    extractFacturXFromPdf({
+      base64: Buffer.concat([
+        buildSyntheticPdf({ xml: VALID_EN16931_XML }),
+        Buffer.from(catalog, "latin1")
+      ]).toString("base64")
+    }).validation?.errors.map((e) => e.code);
+  const catalog = (entry: string) => `7 0 obj\n<< /Names << >> ${entry} /Type /Catalog >>\nendobj\n`;
+  assert.deepEqual(errorsOf(catalog("/Metadata 2 0 R")), []);
+  assert.deepEqual(errorsOf(catalog("")), ["PDF_XMP_FACTURX_MISSING"]);
+  assert.deepEqual(errorsOf(catalog("/Metadata 2 0 R") + catalog("/Metadata 8 0 R")), ["PDF_XMP_FACTURX_MISSING"]);
+});
