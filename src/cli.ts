@@ -8,7 +8,7 @@ import { ValidationResult, validateFacturXXml } from "./validator.js";
 function printHelp(): void {
   console.log(`facturx-validate v${SERVER_VERSION}
 
-Validate a Factur-X / ZUGFeRD XML or PDF invoice against EN 16931 core business terms.
+Check some EN 16931 business terms and totals of a Factur-X / ZUGFeRD XML or PDF invoice.
 
 Usage:
   facturx-validate <file.xml|file.pdf> [--json]
@@ -21,7 +21,7 @@ Options:
   -v, --version Show version
 
 Exit codes:
-  0  Valid Factur-X invoice
+  0  No error in the checks performed (not a full conformance check)
   1  Validation errors, extraction failure, or invalid arguments
 
 Free browser validator & PDF converter: https://checkfacturx.app`);
@@ -37,8 +37,14 @@ function printHumanReport(
   validation: ValidationResult,
   pdfMeta?: { embeddedFilename: string | null; streamEncoding: string | null }
 ): void {
-  const status = validation.valid ? "VALID" : "INVALID";
-  console.log(`Factur-X Validation: ${status}`);
+  const checked = pdfMeta
+    ? "required fields, totals, VAT breakdown, attachment name, Factur-X XMP"
+    : "required fields, totals, VAT breakdown";
+  console.log(
+    validation.valid
+      ? `Factur-X checks: no error found (${checked}). This is not a full conformance check.`
+      : `Factur-X checks: errors found (${checked}).`
+  );
   console.log(`File: ${targetPath}`);
   if (pdfMeta) {
     console.log(
@@ -78,7 +84,7 @@ function printHumanReport(
     `  Grand Total TTC (BT-112): ${formatAmount(validation.totals.grandTotalAmount, cur)}`
   );
   console.log(
-    `  HT + TVA = TTC check:   ${validation.totals.mathCheckPassed ? "PASS" : "FAIL"}`
+    `  Amount checks:          ${validation.totals.mathCheckPassed ? "PASS" : "FAIL"}`
   );
 
   if (validation.errors.length > 0) {
@@ -104,7 +110,7 @@ function printHumanReport(
   }
 }
 
-function runCli(argv: string[]): number {
+async function runCli(argv: string[]): Promise<number> {
   const args = argv.slice(2);
   if (args.length === 0 || args.includes("-h") || args.includes("--help")) {
     printHelp();
@@ -142,7 +148,7 @@ function runCli(argv: string[]): number {
     ext === ".pdf" || fileBuffer.subarray(0, 5).toString("latin1") === "%PDF-";
 
   if (isPdf) {
-    const pdfResult = extractFacturXFromPdf({ filePath: targetPath });
+    const pdfResult = await extractFacturXFromPdf({ filePath: targetPath });
     if (jsonMode) {
       console.log(JSON.stringify(pdfResult, null, 2));
     } else if (!pdfResult.found || !pdfResult.validation) {
@@ -169,5 +175,5 @@ function runCli(argv: string[]): number {
   return result.valid ? 0 : 1;
 }
 
-const exitCode = runCli(process.argv);
+const exitCode = await runCli(process.argv);
 process.exit(exitCode);

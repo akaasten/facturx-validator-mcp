@@ -51,7 +51,7 @@ export const FACTURX_PROFILES: ProfileDefinition[] = [
     en16931Compliant: false,
     includesLineItems: false,
     french2026Ready:
-      "Not sufficient for full French B2B e-invoicing when line-level details are required, though useful as an intermediate header+VAT summary format.",
+      "Tolerated in France until 1 September 2027 only (FNFE-MPE). Only EN 16931 and EXTENDED are allowed for the reform.",
     descriptionEn:
       "Header-and-VAT-breakdown profile without invoice lines. Includes payment terms, bank details, allowances/charges, and tax category summaries.",
     descriptionFr:
@@ -72,7 +72,7 @@ export const FACTURX_PROFILES: ProfileDefinition[] = [
     en16931Compliant: true,
     includesLineItems: true,
     french2026Ready:
-      "EN 16931 compliant with basic line items. Accepted for simple B2B invoices, though EN 16931 (Comfort) is the recommended baseline for France 2026-2027.",
+      "Not allowed for the French e-invoicing reform: only EN 16931 and EXTENDED are (FNFE-MPE).",
     descriptionEn:
       "Subset of EN 16931 that includes mandatory invoice line items (description, quantity, unit price, net amount, VAT rate) alongside header and VAT summary.",
     descriptionFr:
@@ -195,7 +195,7 @@ export function explainFacturXProfile(
           ? "1er septembre 2027 : emission obligatoire pour les PME, TPE et micro-entreprises."
           : "September 1, 2027: Mandatory e-invoice issuance for SMEs (PME) and micro-enterprises."
     },
-    recommendedProfiles: ["EN 16931", "EXTENDED", "BASIC (simplified B2B cases)"],
+    recommendedProfiles: ["EN 16931", "EXTENDED"],
     mandatoryIdentifiers: [
       "BT-30 Seller SIREN (9 digits, schemeID=\"0002\")",
       "BT-47 Buyer SIREN (9 digits, schemeID=\"0002\")",

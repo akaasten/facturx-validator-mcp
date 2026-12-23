@@ -18,7 +18,7 @@ export function createFacturXMcpServer(): McpServer {
     {
       title: "Validate Factur-X CII XML",
       description:
-        "Parse a Factur-X / ZUGFeRD CrossIndustryInvoice XML string, detect the Factur-X profile (MINIMUM, BASIC WL, BASIC, EN 16931, EXTENDED), validate mandatory EN 16931 business terms (BT-1, BT-2, BT-3, BT-5, BT-27, BT-30, BT-44, BT-109, BT-110, BT-112), check HT + TVA = TTC arithmetic consistency, and evaluate French 2026-2027 e-invoicing readiness.",
+        "Parse a Factur-X / ZUGFeRD CrossIndustryInvoice XML string, detect the Factur-X profile (MINIMUM, BASIC WL, BASIC, EN 16931, EXTENDED), check some EN 16931 business terms, the seller identifier, the totals and the VAT breakdown, and report French e-invoicing indicators. This is not a full conformance check: neither the XSD nor the Schematron is run.",
       inputSchema: {
         xml: z
           .string()
@@ -50,7 +50,7 @@ export function createFacturXMcpServer(): McpServer {
     {
       title: "Extract & Validate Factur-X XML from PDF",
       description:
-        "Scan a PDF file (local filePath or base64-encoded PDF) for an embedded Factur-X / ZUGFeRD CrossIndustryInvoice XML stream (raw or FlateDecode zlib-compressed), extract the XML, and run full EN 16931 validation on it.",
+        "Scan a PDF file (local filePath or base64-encoded PDF) for an embedded Factur-X / ZUGFeRD CrossIndustryInvoice XML stream (raw or FlateDecode zlib-compressed), extract the XML, run the validate_facturx_xml checks, and check the attachment name and the presence of the Factur-X XMP block. PDF/A conformance is not checked.",
       inputSchema: {
         filePath: z
           .string()
@@ -90,7 +90,7 @@ export function createFacturXMcpServer(): McpServer {
         };
       }
 
-      const result = extractFacturXFromPdf({ filePath, base64 });
+      const result = await extractFacturXFromPdf({ filePath, base64 });
       return {
         content: [
           {
