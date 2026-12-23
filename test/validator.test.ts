@@ -126,7 +126,7 @@ function buildSyntheticPdf(opts: {
   }
 
   const metadata = opts.includeXmp !== false ? " /Metadata 2 0 R" : "";
-  chunks.push(Buffer.from(`1 0 obj\n<< /Type /Catalog${metadata} >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`, "latin1"));
+  chunks.push(Buffer.from(`1 0 obj\n<< /Type /Catalog${metadata} /AF [3 0 R] >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`, "latin1"));
   return Buffer.concat(chunks);
 }
 
@@ -433,7 +433,7 @@ test("keeps the whole stream dictionary when it nests another one", async () => 
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /DecodeParms << /Predictor 1 >> /Length ${data.length} >>\nstream\n`, "latin1"),
     data,
-    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
+    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /AF [3 0 R] /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
   assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
@@ -463,7 +463,7 @@ test("takes the XMP the current catalog points to", async () => {
         Buffer.from(`${catalog}trailer\n<< /Root 7 0 R >>\n`, "latin1")
       ]).toString("base64")
     })).validation?.errors.map((e) => e.code);
-  const catalog = (entry: string) => `7 0 obj\n<< /Names << >> ${entry} /Type /Catalog >>\nendobj\n`;
+  const catalog = (entry: string) => `7 0 obj\n<< /Names << >> ${entry} /Type /Catalog /AF [3 0 R] >>\nendobj\n`;
   assert.deepEqual(await errorsOf(catalog("/Metadata 2 0 R")), []);
   assert.deepEqual(await errorsOf(catalog("")), ["PDF_XMP_FACTURX_MISSING"]);
   assert.deepEqual(await errorsOf(catalog("/Metadata 2 0 R") + catalog("/Metadata 8 0 R")), ["PDF_XMP_FACTURX_MISSING"]);
@@ -485,7 +485,7 @@ test("reads only the catalog's own metadata, however long the stream dictionary 
   const pdf = Buffer.concat([
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML${" ".repeat(2000)}/Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`),
-    Buffer.from("7 0 obj\n<< /ViewerPreferences << /Metadata 2 0 R >> /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
+    Buffer.from("7 0 obj\n<< /ViewerPreferences << /Metadata 2 0 R >> /Type /Catalog /AF [3 0 R] /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
   assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
@@ -511,7 +511,7 @@ test("inflates metadata behind a long stream dictionary", async () => {
     buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
     Buffer.from(`9 0 obj\n<< /Type /Metadata /Filter /FlateDecode${" ".repeat(2000)}/Length ${data.length} >>\nstream\n`),
     data,
-    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
+    Buffer.from("\nendstream\nendobj\n7 0 obj\n<< /Type /Catalog /AF [3 0 R] /Metadata 9 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n")
   ]);
   assert.deepEqual((await extractFacturXFromPdf({ base64: pdf.toString("base64") })).validation?.errors, []);
 });
@@ -523,9 +523,9 @@ test("follows the trailer root, also into an object stream, and decodes escaped 
     })).validation?.errors.map((e) => e.code);
   const orphan = Buffer.from("9 0 obj\n<< /Type /Catalog >>\nendobj\n");
   const trailer = Buffer.from("trailer\n<< /Root 7 0 R >>\n");
-  const plain = Buffer.from("7 0 obj\n<< /Type /Catalog /Metad#61ta 2 0 R >>\nendobj\n");
+  const plain = Buffer.from("7 0 obj\n<< /Type /Catalog /AF [3 0 R] /Metad#61ta 2 0 R >>\nendobj\n");
   assert.deepEqual(await errorsOf([plain, orphan, trailer]), []);
-  const body = "<< /Type /Catalog /Metadata 2 0 R >>";
+  const body = "<< /Type /Catalog /AF [3 0 R] /Metadata 2 0 R >>";
   const data = deflateSync(Buffer.from(`7 0 ${body}`));
   const packed = Buffer.concat([
     Buffer.from(`10 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${data.length} >>\nstream\n`),
@@ -534,7 +534,8 @@ test("follows the trailer root, also into an object stream, and decodes escaped 
   ]);
   assert.deepEqual(await errorsOf([packed, orphan, trailer]), []);
   const escaped = Buffer.from("8 0 obj\n<< /Type /Filespec /#46 (factur-x.xml) /EF << /F 4 0 R >> >>\nendobj\n");
-  assert.deepEqual(await errorsOf([escaped], "wrong.xml"), []);
+  const listing = Buffer.from("7 0 obj\n<< /Type /Catalog /AF [3 0 R 8 0 R] /Metadata 2 0 R >>\nendobj\n");
+  assert.deepEqual(await errorsOf([escaped, listing, trailer], "wrong.xml"), []);
 });
 
 test("parses a long run of decimal zeros quickly", async () => {
@@ -548,9 +549,18 @@ test("does not take an external file reference for an attachment name", async ()
   for (const entry of ["", " /EF << >>", " /EF << /F 99 0 R >>"]) {
     const pdf = Buffer.concat([
       buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
-      Buffer.from(`9 0 obj\n<< /Type /Filespec /F (factur-x.xml)${entry} >>\nendobj\n`)
+      Buffer.from(`9 0 obj\n<< /Type /Filespec /F (factur-x.xml)${entry} >>\nendobj\n7 0 obj\n<< /Type /Catalog /AF [3 0 R 9 0 R] /Metadata 2 0 R >>\nendobj\ntrailer\n<< /Root 7 0 R >>\n`)
     ]);
     const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
     assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
   }
+});
+
+test("ignores a file specification the current catalog no longer lists", async () => {
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
+    Buffer.from("9 0 obj\n<< /Type /Filespec /F (factur-x.xml) /EF << /F 4 0 R >> >>\nendobj\n")
+  ]);
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });

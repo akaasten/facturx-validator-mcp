@@ -11,6 +11,7 @@ import {
   PDFName,
   PDFObject,
   PDFRawStream,
+  PDFRef,
   PDFStream,
   PDFString,
   decodePDFRawStream
@@ -73,14 +74,18 @@ function hasFacturXDescription(xmp: string): boolean {
   }
 }
 
-/** File names of every embedded file specification, wherever it sits in the object tree. */
+/**
+ * File names of every embedded file specification the current catalog leads to. An object that an
+ * update left behind is not part of the document any more.
+ */
 function attachmentNames(document: PDFDocument): string[] {
   const found = new Set<string>();
+  const seen = new Set<PDFObject>();
+  const pending: PDFObject[] = [document.catalog];
   const visit = (object: PDFObject): void => {
-    if (object instanceof PDFArray) object.asArray().forEach(visit);
+    if (object instanceof PDFArray) pending.push(...object.asArray());
     const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : null;
     if (!dict) return;
-    // A file specification without an /EF stream points to an external file, not to an attachment.
     const embedded = dict.lookup(PDFName.of("EF"));
     if (
       embedded instanceof PDFDict &&
@@ -94,10 +99,15 @@ function attachmentNames(document: PDFDocument): string[] {
         }
       }
     }
-    // Direct children only: referenced objects are enumerated on their own.
-    dict.values().forEach(visit);
+    pending.push(...dict.values());
   };
-  for (const [, object] of document.context.enumerateIndirectObjects()) visit(object);
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    const object = next instanceof PDFRef ? document.context.lookup(next) : next;
+    if (!object || seen.has(object)) continue;
+    seen.add(object);
+    visit(object);
+  }
   return [...found];
 }
 

@@ -573,16 +573,19 @@ export function validateFacturXXml(xml: string): ValidationResult {
     // As in the official Factur-X 1.10 Schematron: a rate that rounds to 0 needs a VAT that
     // rounds to 0; otherwise a margin of 1 currency unit, inclusive.
     const zeroRate = rate >= -ONE / 2n && rate < ONE / 2n;
+    // The message reports the value the comparison used: it rounds the absolute base.
+    const magnitude = basis === null || zeroRate ? 0n : vatOf(abs(basis), rate);
+    const expected = basis !== null && basis < 0n ? -magnitude : magnitude;
     const wrongVat =
       basis !== null &&
       vat !== null &&
-      (zeroRate ? vat < -ONE / 2n || vat >= ONE / 2n : abs(abs(vat) - vatOf(abs(basis), rate)) > ONE);
+      (zeroRate ? vat < -ONE / 2n || vat >= ONE / 2n : abs(abs(vat) - magnitude) > ONE);
     if (basis !== null && vat !== null && wrongVat) {
       errors.push({
         code: "VAT_CATEGORY_MISMATCH",
         severity: "error",
         bt: "BT-117",
-        message: `BR-CO-17: VAT category ${category} declares ${formatAmount(vat)}, expected ${formatAmount(vatOf(basis, rate))} (${formatAmount(basis)} at ${formatAmount(rate)} %).`
+        message: `BR-CO-17: VAT category ${category} declares ${formatAmount(vat)}, expected ${formatAmount(expected)} (${formatAmount(basis)} at ${formatAmount(rate)} %).`
       });
       mathCheckPassed = false;
     }
