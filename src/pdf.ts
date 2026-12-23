@@ -228,7 +228,8 @@ function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
     const dictStart = outerDictStart(beforeStream);
     const dict = dictStart !== -1 ? beforeStream.slice(dictStart) : "";
 
-    const header = [...beforeStream.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)].pop();
+    // The object header may sit further back than the dictionary window: search since the previous stream.
+    const header = [...raw.slice(searchPos, streamIdx).matchAll(/(?<!\d)(\d{1,10})\s+(\d{1,5})\s+obj\b/g)].pop();
 
     candidates.push({
       dict,
@@ -269,18 +270,19 @@ function catalogMetadataId(objects: string): string | null | undefined {
   if (!catalog) return undefined;
   const start = outerDictStart(`${objects.slice(0, catalog.index)}>>`);
   if (start === -1) return undefined;
+  // Only the catalog's own entries: nested dictionaries are left out.
   let depth = 0;
-  let end = objects.length;
+  let own = "";
+  let position = start;
   const tokens = /<<|>>/g;
   tokens.lastIndex = start;
   for (let token = tokens.exec(objects); token; token = tokens.exec(objects)) {
+    if (depth === 1) own += `${objects.slice(position, token.index)} `;
+    position = token.index + 2;
     depth += token[0] === "<<" ? 1 : -1;
-    if (depth === 0) {
-      end = token.index;
-      break;
-    }
+    if (depth === 0) break;
   }
-  const reference = /\/Metadata\s+(\d+)\s+(\d+)\s+R\b/.exec(objects.slice(start, end));
+  const reference = /\/Metadata\s+(\d+)\s+(\d+)\s+R\b/.exec(own);
   return reference ? `${reference[1]} ${reference[2]}` : null;
 }
 

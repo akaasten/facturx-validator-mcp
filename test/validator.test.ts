@@ -462,3 +462,24 @@ test("takes the XMP the current catalog points to", () => {
   assert.deepEqual(errorsOf(catalog("")), ["PDF_XMP_FACTURX_MISSING"]);
   assert.deepEqual(errorsOf(catalog("/Metadata 2 0 R") + catalog("/Metadata 8 0 R")), ["PDF_XMP_FACTURX_MISSING"]);
 });
+
+test("keeps BR-CO-16 exact in EXTENDED and counts third party amounts", () => {
+  const extended = VALID_EN16931_XML.replace("#compliant#urn:factur-x.eu:1p0:en16931", "#conformant#urn:factur-x.eu:1p0:extended");
+  const due = (amount: string) => extended.replace("1200.00</ram:DuePayableAmount>", `${amount}</ram:DuePayableAmount>`);
+  assert.deepEqual(codes(due("1199.99")), ["ARITHMETIC_MISMATCH_DUE_PAYABLE"]);
+  const collected = due("1210.00").replace(
+    "<ram:SpecifiedTradeSettlementHeaderMonetarySummation>",
+    "<ram:SpecifiedFinancialAdjustment><ram:ActualAmount>10.00</ram:ActualAmount></ram:SpecifiedFinancialAdjustment><ram:SpecifiedTradeSettlementHeaderMonetarySummation>"
+  );
+  assert.deepEqual(codes(collected), []);
+});
+
+test("reads only the catalog's own metadata, however long the stream dictionary is", () => {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" fx:DocumentType="INVOICE"/></rdf:RDF></x:xmpmeta>`;
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false }),
+    Buffer.from(`9 0 obj\n<< /Type /Metadata /Subtype /XML${" ".repeat(2000)}/Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`),
+    Buffer.from("7 0 obj\n<< /ViewerPreferences << /Metadata 2 0 R >> /Type /Catalog /Metadata 9 0 R >>\nendobj\n")
+  ]);
+  assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
+});

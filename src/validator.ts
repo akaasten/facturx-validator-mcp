@@ -468,6 +468,9 @@ export function validateFacturXXml(xml: string): ValidationResult {
   const allowances = amountOf(summation, "AllowanceTotalAmount") ?? 0n;
   const prepaid = amountOf(summation, "TotalPrepaidAmount") ?? 0n;
   const rounding = amountOf(summation, "RoundingAmount") ?? 0n;
+  // EXTENDED adds the amounts collected for a third party (BR-FXEXT-CO-16).
+  const adjustments = profile === "EXTENDED" ? findChildren(settlement, "SpecifiedFinancialAdjustment") : [];
+  const thirdParty = sum(adjustments.map((node) => amountOf(node, "ActualAmount") ?? 0n));
 
   let mathCheckPassed = taxBasis !== null && taxTotal !== null && grandTotal !== null;
   // A supplied amount that cannot be compared exactly is an error, never a skipped check.
@@ -475,6 +478,7 @@ export function validateFacturXXml(xml: string): ValidationResult {
     taxTotalNode,
     ...["LineTotalAmount", "TaxBasisTotalAmount", "GrandTotalAmount", "DuePayableAmount", "ChargeTotalAmount", "AllowanceTotalAmount", "TotalPrepaidAmount", "RoundingAmount"].map((name) => findByPath(summation, name)),
     ...headerTaxes.flatMap((tax) => ["CalculatedAmount", "BasisAmount", "RateApplicablePercent"].map((name) => findByPath(tax, name))),
+    ...findChildren(settlement, "SpecifiedFinancialAdjustment").map((node) => findByPath(node, "ActualAmount")),
     ...lines.map((line) => findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))
   ];
   const unreadable = supplied.flatMap((node) => (node && toAmount(node.text.trim()) === null ? [node.text.trim() || "(empty)"] : []));
@@ -486,8 +490,9 @@ export function validateFacturXXml(xml: string): ValidationResult {
     });
     mathCheckPassed = false;
   }
-  const mismatch = (code: string, bt: string, rule: string, declared: bigint, expected: bigint, what: string) => {
-    if (abs(declared - expected) <= tolerance) return;
+  // In EXTENDED only BR-CO-10, 13 and 15 have a tolerance; BR-CO-14 and 16 stay exact.
+  const mismatch = (code: string, bt: string, rule: string, declared: bigint, expected: bigint, what: string, margin = 0n) => {
+    if (abs(declared - expected) <= margin) return;
     errors.push({
       code,
       severity: "error",
@@ -535,11 +540,11 @@ export function validateFacturXXml(xml: string): ValidationResult {
   if (headerTaxes.some((tax) => !findByPath(tax, "CalculatedAmount"))) missing("BT-117", "VAT amount in a VAT breakdown");
 
   if (lineTotal !== null && lines.length > 0 && !hasSubLines && lineAmounts.every((a) => a !== null)) {
-    mismatch("LINE_TOTAL_MISMATCH", "BT-106", "BR-CO-10", lineTotal, sum(lineAmounts as bigint[]), "LineTotalAmount");
+    mismatch("LINE_TOTAL_MISMATCH", "BT-106", "BR-CO-10", lineTotal, sum(lineAmounts as bigint[]), "LineTotalAmount", tolerance);
   }
 
   if (lineTotal !== null && taxBasis !== null) {
-    mismatch("ARITHMETIC_MISMATCH_TAX_BASIS", "BT-106/BT-109", "BR-CO-13", taxBasis, lineTotal + charges - allowances, "TaxBasisTotalAmount");
+    mismatch("ARITHMETIC_MISMATCH_TAX_BASIS", "BT-106/BT-109", "BR-CO-13", taxBasis, lineTotal + charges - allowances, "TaxBasisTotalAmount", tolerance);
   }
 
   const vatAmounts = headerTaxes.map((tax) => amountOf(tax, "CalculatedAmount"));
@@ -548,11 +553,11 @@ export function validateFacturXXml(xml: string): ValidationResult {
   }
 
   if (taxBasis !== null && taxTotal !== null && grandTotal !== null) {
-    mismatch("ARITHMETIC_MISMATCH_HT_TVA_TTC", "BT-109/BT-110/BT-112", "BR-CO-15", grandTotal, taxBasis + taxTotal, "GrandTotalAmount");
+    mismatch("ARITHMETIC_MISMATCH_HT_TVA_TTC", "BT-109/BT-110/BT-112", "BR-CO-15", grandTotal, taxBasis + taxTotal, "GrandTotalAmount", tolerance);
   }
 
   if (grandTotal !== null && duePayable !== null) {
-    mismatch("ARITHMETIC_MISMATCH_DUE_PAYABLE", "BT-112/BT-115", "BR-CO-16", duePayable, grandTotal - prepaid + rounding, "DuePayableAmount");
+    mismatch("ARITHMETIC_MISMATCH_DUE_PAYABLE", "BT-112/BT-115", "BR-CO-16", duePayable, grandTotal - prepaid + rounding + thirdParty, "DuePayableAmount");
   }
 
   for (const tax of headerTaxes) {
