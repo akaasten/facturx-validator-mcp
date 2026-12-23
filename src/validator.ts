@@ -542,6 +542,14 @@ export function validateFacturXXml(xml: string): ValidationResult {
   }
   if (headerTaxes.some((tax) => !findByPath(tax, "BasisAmount"))) missing("BT-116", "taxable amount in a VAT breakdown");
   if (headerTaxes.some((tax) => !findByPath(tax, "CalculatedAmount"))) missing("BT-117", "VAT amount in a VAT breakdown");
+  // BR-48: only "not subject to VAT" (O) goes without a rate.
+  if (
+    headerTaxes.some(
+      (tax) => getText(findByPath(tax, "CategoryCode")) !== "O" && !getText(findByPath(tax, "RateApplicablePercent"))
+    )
+  ) {
+    missing("BT-119", "VAT rate in a VAT breakdown, required by BR-48");
+  }
 
   // Where the profile requires lines, a declared sum without any line must still match: zero.
   const needsLines = ["BASIC", "EN 16931", "EXTENDED"].includes(profile);

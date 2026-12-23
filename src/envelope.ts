@@ -59,10 +59,11 @@ function hasFacturXDescription(xmp: string): boolean {
   const visit = (node: XmlNode, inherited: Map<string, string>): boolean => {
     const scope = bind(node, inherited);
     if (!isRdf(node, "RDF", scope)) return node.children.some((child) => visit(child, scope));
-    return node.children.some((child) => {
-      const childScope = bind(child, scope);
-      return isRdf(child, "Description", childScope) && describes(child, childScope);
-    });
+    const descriptions = node.children.filter((child) => isRdf(child, "Description", bind(child, scope)));
+    // The document is the empty subject, or the one subject that every description names.
+    const subject = (child: XmlNode): string => child.attributes.about ?? "";
+    const shared = new Set(descriptions.map(subject)).size === 1;
+    return descriptions.some((child) => (shared || subject(child) === "") && describes(child, bind(child, scope)));
   };
   // Only trailing padding is dropped. A backward scan: a regex anchored at the end is quadratic on padded packets.
   let end = xmp.length;

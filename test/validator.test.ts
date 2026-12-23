@@ -575,3 +575,19 @@ test("takes /UF over /F, and BT-110 in the invoice currency only", async () => {
   const foreign = validateFacturXXml(VALID_EN16931_XML.replace('currencyID="EUR"', 'currencyID="USD"'));
   assert.deepEqual(foreign.errors.map((e) => e.code), ["MISSING_OR_INVALID_BT_110"]);
 });
+
+test("requires the VAT rate and takes XMP properties of the document only", async () => {
+  const noRate = VALID_EN16931_XML.replace(/<ram:RateApplicablePercent>20<\/ram:RateApplicablePercent>(?=<\/ram:ApplicableTradeTax>\s*<ram:SpecifiedTradeSettlementHeaderMonetarySummation>)/, "");
+  assert.ok(validateFacturXXml(noRate).errors.some((e) => e.code === "MISSING_BT_119"));
+  const facturx = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";
+  const errorsOf = async (descriptions: string) =>
+    (await extractFacturXFromPdf({
+      base64: buildSyntheticPdf({
+        xml: VALID_EN16931_XML,
+        xmp: `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:fx="${facturx}">${descriptions}</rdf:RDF>`
+      }).toString("base64")
+    })).validation?.errors.map((e) => e.code);
+  const invoice = (about: string) => `<rdf:Description rdf:about="${about}" fx:DocumentType="INVOICE"/>`;
+  assert.deepEqual(await errorsOf(invoice("uuid:1")), []);
+  assert.deepEqual(await errorsOf(`<rdf:Description rdf:about=""/>${invoice("urn:other")}`), ["PDF_XMP_FACTURX_MISSING"]);
+});
