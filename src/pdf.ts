@@ -22,6 +22,15 @@ const FACTURX_NAMES = ["factur-x.xml", "xrechnung.xml"];
 const LEGACY_NAMES = ["zugferd-invoice.xml"];
 const FACTURX_XMP_NAMESPACE = /urn:(?:factur-x|zugferd|ferd):pdfa:CrossIndustryDocument/i;
 
+/** A DocumentType property in the Factur-X namespace: a bare declaration or a comment is not enough. */
+function hasFacturXDescription(xmp: string): boolean {
+  const text = xmp.replace(/<!--[\s\S]*?-->/g, "");
+  const declarations = text.matchAll(/xmlns:([\w.-]+)\s*=\s*["']([^"']*)["']/g);
+  return [...declarations].some(
+    ([, prefix, uri]) => FACTURX_XMP_NAMESPACE.test(uri) && new RegExp(`(<|\\s)${prefix}:DocumentType[\\s=>]`).test(text)
+  );
+}
+
 function decodePdfHexString(hex: string): string {
   const clean = hex.replace(/\s+/g, "");
   if (clean.length % 2 !== 0) return "";
@@ -232,7 +241,7 @@ export function extractFacturXFromPdf(input: PdfExtractionInput): PdfExtractionR
     detectedFilenames[0] ??
     null;
   const hasFacturXXmp = streams.some(
-    (c) => /\/Metadata/.test(c.dict) && FACTURX_XMP_NAMESPACE.test(inflatedOrRaw(c).toString("utf8"))
+    (c) => /\/Metadata/.test(c.dict) && hasFacturXDescription(inflatedOrRaw(c).toString("utf8"))
   );
   const check = (xml: string): ValidationResult =>
     checkEnvelope(detectedFilenames, hasFacturXXmp, validateFacturXXml(xml));

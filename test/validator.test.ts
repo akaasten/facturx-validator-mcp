@@ -84,7 +84,7 @@ function buildSyntheticPdf(opts: {
   chunks.push(Buffer.from("%PDF-1.7\n", "latin1"));
 
   if (opts.includeXmp !== false) {
-    const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"/></rdf:RDF></x:xmpmeta>`;
+    const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description></rdf:RDF></x:xmpmeta>`;
     chunks.push(
       Buffer.from(
         `2 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj\n`,
@@ -344,6 +344,8 @@ test("never skips an amount check, and follows the Schematron VAT margins", () =
       "<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>",
       `<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
     )).includes("VAT_CATEGORY_MISMATCH");
+  assert.ok(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "</ram:TaxBasisTotalAmount>")).includes("UNREADABLE_AMOUNT"));
+  assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "+1000.</ram:TaxBasisTotalAmount>")), []);
   assert.equal(tax("201.00", "20"), false);
   assert.equal(tax("201.01", "20"), true);
   assert.equal(tax("0.75", "0"), true);

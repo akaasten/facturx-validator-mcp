@@ -119,7 +119,8 @@ function isValidIssueDate(value: string, format: string | null): boolean {
 function parseAmount(raw: string | undefined): { value: number | null; valid: boolean } {
   if (raw === undefined) return { value: null, valid: false };
   const normalized = raw.trim();
-  if (!/^-?\d+(\.\d+)?$/.test(normalized)) {
+  // Same xsd:decimal forms as the exact comparisons (toAmount).
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(normalized)) {
     return { value: null, valid: false };
   }
   const num = Number(normalized);
@@ -476,7 +477,7 @@ export function validateFacturXXml(xml: string): ValidationResult {
     ...headerTaxes.flatMap((tax) => ["CalculatedAmount", "BasisAmount", "RateApplicablePercent"].map((name) => findByPath(tax, name))),
     ...lines.map((line) => findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))
   ];
-  const unreadable = supplied.map((node) => getText(node)).filter((raw) => raw && toAmount(raw) === null);
+  const unreadable = supplied.flatMap((node) => (node && toAmount(node.text.trim()) === null ? [node.text.trim() || "(empty)"] : []));
   if (unreadable.length > 0) {
     errors.push({
       code: "UNREADABLE_AMOUNT",
