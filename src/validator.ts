@@ -501,8 +501,8 @@ export function validateFacturXXml(xml: string): ValidationResult {
     amountOf(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount")
   );
   // EXTENDED sub-lines (group and information lines) are not summed by this tool.
-  const hasSubLines = lines.some((line) =>
-    findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")
+  const hasSubLines = profile === "EXTENDED" && lines.some((line) =>
+    ["GROUP", "DETAIL", "INFORMATION"].includes(getText(findByPath(line, "AssociatedDocumentLineDocument", "LineStatusReasonCode")) ?? "")
   );
   // A required amount that is absent is an error too: without it the checks below would be skipped.
   const missing = (bt: string, what: string) => {
@@ -514,13 +514,18 @@ export function validateFacturXXml(xml: string): ValidationResult {
     });
     mathCheckPassed = false;
   };
+  // MINIMUM carries neither lines, nor their sum, nor a VAT breakdown.
+  const fullTotals = ["BASIC WL", "BASIC", "EN 16931", "EXTENDED"].includes(profile);
+  if ((fullTotals || lines.length > 0) && !findByPath(summation, "LineTotalAmount")) {
+    missing("BT-106", "sum of invoice line net amounts");
+  }
+  if (!findByPath(summation, "DuePayableAmount")) missing("BT-115", "amount due for payment");
   if (lines.length > 0) {
-    if (!findByPath(summation, "LineTotalAmount")) missing("BT-106", "sum of invoice line net amounts");
     if (!hasSubLines && lines.some((line) => !findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))) {
       missing("BT-131", "net amount on at least one invoice line");
     }
   }
-  if (headerTaxes.length === 0 && ["BASIC WL", "BASIC", "EN 16931", "EXTENDED"].includes(profile)) {
+  if (headerTaxes.length === 0 && fullTotals) {
     missing("BG-23", "VAT breakdown, required by BR-CO-18");
   }
   if (headerTaxes.some((tax) => !findByPath(tax, "BasisAmount"))) missing("BT-116", "taxable amount in a VAT breakdown");

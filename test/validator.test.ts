@@ -397,6 +397,14 @@ test("reports a required amount that is absent instead of skipping its check", (
   const line = /<ram:SpecifiedTradeSettlementLineMonetarySummation>[\s\S]*?<\/ram:SpecifiedTradeSettlementLineMonetarySummation>/;
   assert.deepEqual(without(line), ["MISSING_BT_131"]);
   assert.deepEqual(without(/<ram:LineTotalAmount>1000\.00<\/ram:LineTotalAmount>(?=\s*<ram:TaxBasis)/), ["MISSING_BT_106"]);
+  assert.deepEqual(without(/<ram:DuePayableAmount>.*?<\/ram:DuePayableAmount>/), ["MISSING_BT_115"]);
+  const noLines = VALID_EN16931_XML
+    .replace(/<ram:IncludedSupplyChainTradeLineItem>[\s\S]*?<\/ram:IncludedSupplyChainTradeLineItem>/, "")
+    .replace(/<ram:LineTotalAmount>1000\.00<\/ram:LineTotalAmount>/, "");
+  assert.deepEqual(codes(noLines), ["MISSING_BT_106"]);
+  // A status code does not exempt a line outside EXTENDED.
+  const status = VALID_EN16931_XML.replace("</ram:LineID>", "</ram:LineID><ram:LineStatusReasonCode>INFORMATION</ram:LineStatusReasonCode>");
+  assert.deepEqual(codes(status.replace(line, "")), ["MISSING_BT_131"]);
   assert.deepEqual(without(/<ram:CalculatedAmount>.*?<\/ram:CalculatedAmount>/), ["MISSING_BT_117"]);
   assert.deepEqual(without(/<ram:BasisAmount>.*?<\/ram:BasisAmount>/), ["MISSING_BT_116"]);
   assert.deepEqual(without(/<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/), ["MISSING_BG_23"]);
