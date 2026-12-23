@@ -334,3 +334,22 @@ test("rejects a PDF with a wrong attachment name or without Factur-X XMP", () =>
   assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" })), ["PDF_ATTACHMENT_NAME"]);
   assert.deepEqual(errorsOf(buildSyntheticPdf({ xml: VALID_EN16931_XML, includeXmp: false })), ["PDF_XMP_FACTURX_MISSING"]);
 });
+
+test("never skips an amount check, and follows the Schematron VAT margins", () => {
+  const wrong = VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "1000.000000001</ram:TaxBasisTotalAmount>");
+  assert.ok(codes(wrong).includes("UNREADABLE_AMOUNT"));
+  assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "1000.000000000</ram:TaxBasisTotalAmount>")), []);
+  const tax = (amount: string, rate: string) =>
+    codes(VALID_EN16931_XML.replace(
+      "<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>",
+      `<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode><ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+    )).includes("VAT_CATEGORY_MISMATCH");
+  assert.equal(tax("201.00", "20"), false);
+  assert.equal(tax("201.01", "20"), true);
+  assert.equal(tax("0.75", "0"), true);
+});
+
+test("says so in the French notes when the seller SIREN is missing", () => {
+  const xml = VALID_EN16931_XML.replace(/<ram:SpecifiedLegalOrganization>\s*<ram:ID schemeID="0002">732829320[\s\S]*?<\/ram:SpecifiedLegalOrganization>/, "");
+  assert.ok(validateFacturXXml(xml).frenchReadiness.notes.some((note) => note.includes("BT-30")));
+});

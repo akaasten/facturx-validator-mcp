@@ -469,6 +469,22 @@ export function validateFacturXXml(xml: string): ValidationResult {
   const rounding = amountOf(summation, "RoundingAmount") ?? 0n;
 
   let mathCheckPassed = taxBasis !== null && taxTotal !== null && grandTotal !== null;
+  // A supplied amount that cannot be compared exactly is an error, never a skipped check.
+  const supplied = [
+    taxTotalNode,
+    ...["LineTotalAmount", "TaxBasisTotalAmount", "GrandTotalAmount", "DuePayableAmount", "ChargeTotalAmount", "AllowanceTotalAmount", "TotalPrepaidAmount", "RoundingAmount"].map((name) => findByPath(summation, name)),
+    ...headerTaxes.flatMap((tax) => ["CalculatedAmount", "BasisAmount", "RateApplicablePercent"].map((name) => findByPath(tax, name))),
+    ...lines.map((line) => findByPath(line, "SpecifiedLineTradeSettlement", "SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"))
+  ];
+  const unreadable = supplied.map((node) => getText(node)).filter((raw) => raw && toAmount(raw) === null);
+  if (unreadable.length > 0) {
+    errors.push({
+      code: "UNREADABLE_AMOUNT",
+      severity: "error",
+      message: `Amounts that cannot be compared exactly (not a decimal, or more than 8 decimals): ${unreadable.join(", ")}.`
+    });
+    mathCheckPassed = false;
+  }
   const mismatch = (code: string, bt: string, rule: string, declared: bigint, expected: bigint, what: string) => {
     if (abs(declared - expected) <= tolerance) return;
     errors.push({
@@ -513,8 +529,14 @@ export function validateFacturXXml(xml: string): ValidationResult {
     const basis = amountOf(tax, "BasisAmount");
     const rate = amountOf(tax, "RateApplicablePercent") ?? 0n;
     const vat = amountOf(tax, "CalculatedAmount");
-    // Same margin as the official Factur-X 1.10 Schematron: 1 currency unit.
-    if (basis !== null && vat !== null && abs(abs(vat) - vatOf(abs(basis), rate)) > ONE) {
+    // As in the official Factur-X 1.10 Schematron: a rate that rounds to 0 needs a VAT that
+    // rounds to 0; otherwise a margin of 1 currency unit, inclusive.
+    const zeroRate = rate >= -ONE / 2n && rate < ONE / 2n;
+    const wrongVat =
+      basis !== null &&
+      vat !== null &&
+      (zeroRate ? vat < -ONE / 2n || vat >= ONE / 2n : abs(abs(vat) - vatOf(abs(basis), rate)) > ONE);
+    if (basis !== null && vat !== null && wrongVat) {
       errors.push({
         code: "VAT_CATEGORY_MISMATCH",
         severity: "error",
@@ -573,6 +595,10 @@ export function validateFacturXXml(xml: string): ValidationResult {
       });
       frenchNotes.push("Seller 9-digit SIREN fails Luhn checksum verification.");
     }
+  }
+
+  if (!sellerLegalId) {
+    frenchNotes.push("Seller legal registration identifier (BT-30, SIREN) is missing.");
   }
 
   if (!buyerLegalId) {

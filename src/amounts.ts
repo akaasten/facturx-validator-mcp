@@ -2,7 +2,7 @@
 
 const SCALE = 8;
 const UNIT = 10n ** BigInt(SCALE);
-const DECIMAL = /^-?\d+(\.\d{1,8})?$/;
+const DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 
 export const CENT = UNIT / 100n;
 export const ONE = UNIT;
@@ -10,7 +10,9 @@ export const ONE = UNIT;
 export function toAmount(raw: string | undefined): bigint | null {
   const value = raw?.trim();
   if (!value || !DECIMAL.test(value)) return null;
-  const [int, frac = ""] = value.replace("-", "").split(".");
+  const [int, decimals = ""] = value.replace(/^[+-]/, "").split(".");
+  const frac = decimals.replace(/0+$/, "");
+  if (frac.length > SCALE) return null;
   const abs = BigInt(int + frac.padEnd(SCALE, "0"));
   return value.startsWith("-") ? -abs : abs;
 }
