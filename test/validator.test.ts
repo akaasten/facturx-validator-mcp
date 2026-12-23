@@ -509,3 +509,31 @@ test("inflates metadata behind a long stream dictionary", () => {
   ]);
   assert.deepEqual(extractFacturXFromPdf({ base64: pdf.toString("base64") }).validation?.errors, []);
 });
+
+test("follows the trailer root, also into an object stream, and decodes escaped names", () => {
+  const errorsOf = (extra: Buffer[], filename = "factur-x.xml") =>
+    extractFacturXFromPdf({
+      base64: Buffer.concat([buildSyntheticPdf({ xml: VALID_EN16931_XML, filename }), ...extra]).toString("base64")
+    }).validation?.errors.map((e) => e.code);
+  const orphan = Buffer.from("9 0 obj\n<< /Type /Catalog >>\nendobj\n");
+  const trailer = Buffer.from("trailer\n<< /Root 7 0 R >>\n");
+  const plain = Buffer.from("7 0 obj\n<< /Type /Catalog /Metad#61ta 2 0 R >>\nendobj\n");
+  assert.deepEqual(errorsOf([plain, orphan, trailer]), []);
+  const body = "<< /Type /Catalog /Metadata 2 0 R >>";
+  const data = deflateSync(Buffer.from(`7 0 ${body}`));
+  const packed = Buffer.concat([
+    Buffer.from(`10 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${data.length} >>\nstream\n`),
+    data,
+    Buffer.from("\nendstream\nendobj\n")
+  ]);
+  assert.deepEqual(errorsOf([packed, orphan, trailer]), []);
+  const escaped = Buffer.from("8 0 obj\n<< /Type /Filespec /#46 (factur-x.xml) >>\nendobj\n");
+  assert.deepEqual(errorsOf([escaped], "wrong.xml"), []);
+});
+
+test("parses a long run of decimal zeros quickly", () => {
+  const xml = VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", `0.${"0".repeat(200000)}1</ram:TaxBasisTotalAmount>`);
+  const started = Date.now();
+  assert.ok(codes(xml).includes("UNREADABLE_AMOUNT"));
+  assert.ok(Date.now() - started < 2000);
+});

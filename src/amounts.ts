@@ -11,7 +11,10 @@ export function toAmount(raw: string | undefined): bigint | null {
   const value = raw?.trim();
   if (!value || !DECIMAL.test(value)) return null;
   const [int, decimals = ""] = value.replace(/^[+-]/, "").split(".");
-  const frac = decimals.replace(/0+$/, "");
+  // A backward scan: a regex anchored at the end is quadratic on a long run of zeros.
+  let length = decimals.length;
+  while (length > 0 && decimals[length - 1] === "0") length--;
+  const frac = decimals.slice(0, length);
   if (frac.length > SCALE) return null;
   const abs = BigInt(int + frac.padEnd(SCALE, "0"));
   return value.startsWith("-") ? -abs : abs;

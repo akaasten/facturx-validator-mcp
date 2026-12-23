@@ -90,7 +90,7 @@ function decodePdfTextBytes(bytes: Buffer): string {
 
 interface PdfObjectFacts {
   filenames: string[];
-  /** /Metadata of the last catalog written; null when it has none, undefined without a catalog. */
+  /** /Metadata of the active catalog; null when it has none, undefined without a catalog. */
   metadataId: string | null | undefined;
 }
 
@@ -100,13 +100,18 @@ interface PdfObjectFacts {
  */
 function readPdfObjects(objects: string): PdfObjectFacts {
   const found = new Set<string>();
-  let metadataId: string | null | undefined;
+  const catalogs = new Map<string, string | null>();
+  let lastCatalog: string | null | undefined;
+  let rootId = "";
+  let objectId = "";
+  let beforePrevious = "";
   const dictionaries: string[][] = [];
   const tokens = /%[^\r\n]*|<<|>>|<[0-9A-Fa-f\s]*>|\(|\/[^\s()<>[\]{}/%]*|[^\s()<>[\]{}/%]+/g;
   let previous = "";
   for (let match = tokens.exec(objects); match; match = tokens.exec(objects)) {
     let token = match[0];
     if (token.startsWith("%")) continue;
+    if (token.startsWith("/")) token = token.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
     let text: string | null = null;
     if (token === "(") {
       let depth = 1;
@@ -125,20 +130,29 @@ function readPdfObjects(objects: string): PdfObjectFacts {
       if ((previous === "/F" || previous === "/UF") && /\.xml$/i.test(text)) found.add(text);
       token = "()";
     }
+    if (token === "obj" && dictionaries.length === 0) objectId = `${beforePrevious} ${previous}`;
     if (token === "<<") {
       dictionaries.push([]);
     } else if (token === ">>") {
       const own = dictionaries.pop() ?? [];
+      const reference = (key: string): string | null => {
+        const i = own.indexOf(key);
+        return i !== -1 && own[i + 3] === "R" ? `${own[i + 1]} ${own[i + 2]}` : null;
+      };
+      // A trailer or cross-reference stream names the active catalog; the last one written wins.
+      rootId = reference("/Root") ?? rootId;
       if (own.some((key, i) => key === "/Type" && own[i + 1] === "/Catalog")) {
-        const i = own.indexOf("/Metadata");
-        metadataId = i !== -1 && own[i + 3] === "R" ? `${own[i + 1]} ${own[i + 2]}` : null;
+        lastCatalog = reference("/Metadata");
+        if (dictionaries.length === 0) catalogs.set(objectId, lastCatalog);
       }
       dictionaries.at(-1)?.push("<<>>");
     } else {
       dictionaries.at(-1)?.push(token);
     }
+    beforePrevious = previous;
     previous = token;
   }
+  const metadataId = catalogs.has(rootId) ? catalogs.get(rootId) : lastCatalog;
   return { filenames: [...found], metadataId };
 }
 
@@ -284,6 +298,19 @@ function scanPdfStreams(pdfBuffer: Buffer): PdfStreamCandidate[] {
   return candidates;
 }
 
+/** Writes each object of an object stream with its own header, like the objects of the file. */
+function unpackObjectStream(dict: string, content: string): string {
+  const first = Number(/\/First\s+(\d+)/.exec(dict)?.[1]);
+  if (!Number.isInteger(first)) return content;
+  const index = content.slice(0, first).trim().split(/\s+/).map(Number);
+  let out = "";
+  for (let i = 0; i + 1 < index.length; i += 2) {
+    const end = i + 3 < index.length ? first + index[i + 3] : content.length;
+    out += `${index[i]} 0 obj\n${content.slice(first + index[i + 1], end)}\nendobj\n`;
+  }
+  return out;
+}
+
 /**
  * The PDF objects as text, in file order: stream data is left out (it is not PDF syntax), except
  * object streams, which are inflated in place.
@@ -294,7 +321,7 @@ function pdfObjectText(pdfBuffer: Buffer, streams: PdfStreamCandidate[], inflate
   let position = 0;
   for (const stream of streams) {
     text += raw.slice(position, stream.start);
-    if (/\/ObjStm/.test(stream.dict)) text += `\n${inflate(stream).toString("latin1")}\n`;
+    if (/\/ObjStm/.test(stream.dict)) text += `\n${unpackObjectStream(stream.dict, inflate(stream).toString("latin1"))}\n`;
     position = stream.end;
   }
   return text + raw.slice(position);
