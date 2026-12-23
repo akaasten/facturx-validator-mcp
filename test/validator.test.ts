@@ -63,7 +63,7 @@ const VALID_EN16931_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <ram:ApplicableHeaderTradeDelivery />
     <ram:ApplicableHeaderTradeSettlement>
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
-      <ram:ApplicableTradeTax><ram:CalculatedAmount>200.00</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>20</ram:RateApplicablePercent></ram:ApplicableTradeTax>
+      <ram:ApplicableTradeTax><ram:CalculatedAmount>200.00</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>20</ram:RateApplicablePercent></ram:ApplicableTradeTax>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
         <ram:LineTotalAmount>1000.00</ram:LineTotalAmount>
         <ram:TaxBasisTotalAmount>1000.00</ram:TaxBasisTotalAmount>
@@ -99,7 +99,7 @@ function buildSyntheticPdf(opts: {
     const xmlBuf = Buffer.from(opts.xml, "utf8");
     chunks.push(
       Buffer.from(
-        `3 0 obj\n<< /Type /Filespec /F (${opts.filename ?? "factur-x.xml"}) /UF (${opts.filename ?? "factur-x.xml"}) >>\nendobj\n`,
+        `3 0 obj\n<< /Type /Filespec /F (${opts.filename ?? "factur-x.xml"}) /UF (${opts.filename ?? "factur-x.xml"}) /EF << /F 4 0 R >> >>\nendobj\n`,
         "latin1"
       )
     );
@@ -313,7 +313,7 @@ test("checks line sum and VAT breakdown (BR-CO-10, 14, 17, BR-E-10)", async () =
   const tax = (amount: string, category = "S", rate = "20") =>
     VALID_EN16931_XML.replace(
       /<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/,
-      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>${category}</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>${category}</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
     );
   assert.deepEqual(codes(tax("200.00")), []);
   assert.deepEqual(codes(tax("202.00")), ["VAT_TOTAL_MISMATCH", "VAT_CATEGORY_MISMATCH"]);
@@ -382,7 +382,7 @@ test("never skips an amount check, and follows the Schematron VAT margins", asyn
   const tax = (amount: string, rate: string) =>
     codes(VALID_EN16931_XML.replace(
       /<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/,
-      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
+      `<ram:ApplicableTradeTax><ram:CalculatedAmount>${amount}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>1000.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`
     )).includes("VAT_CATEGORY_MISMATCH");
   assert.ok(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "</ram:TaxBasisTotalAmount>")).includes("UNREADABLE_AMOUNT"));
   assert.deepEqual(codes(VALID_EN16931_XML.replace("1000.00</ram:TaxBasisTotalAmount>", "+1000.</ram:TaxBasisTotalAmount>")), []);
@@ -412,6 +412,8 @@ test("reports a required amount that is absent instead of skipping its check", a
   assert.deepEqual(without(/<ram:CalculatedAmount>.*?<\/ram:CalculatedAmount>/), ["MISSING_BT_117"]);
   assert.deepEqual(without(/<ram:BasisAmount>.*?<\/ram:BasisAmount>/), ["MISSING_BT_116"]);
   assert.deepEqual(without(/<ram:ApplicableTradeTax>.*<\/ram:ApplicableTradeTax>/), ["MISSING_BG_23"]);
+  // A header entry for another tax is not a VAT breakdown.
+  assert.ok(without(/<ram:TypeCode>VAT<\/ram:TypeCode>(?=<ram:BasisAmount>)/).includes("MISSING_BG_23"));
 });
 
 test("decodes PDF literal strings before checking the attachment name", async () => {
@@ -531,7 +533,7 @@ test("follows the trailer root, also into an object stream, and decodes escaped 
     Buffer.from("\nendstream\nendobj\n")
   ]);
   assert.deepEqual(await errorsOf([packed, orphan, trailer]), []);
-  const escaped = Buffer.from("8 0 obj\n<< /Type /Filespec /#46 (factur-x.xml) >>\nendobj\n");
+  const escaped = Buffer.from("8 0 obj\n<< /Type /Filespec /#46 (factur-x.xml) /EF << /F 4 0 R >> >>\nendobj\n");
   assert.deepEqual(await errorsOf([escaped], "wrong.xml"), []);
 });
 
@@ -540,4 +542,13 @@ test("parses a long run of decimal zeros quickly", async () => {
   const started = Date.now();
   assert.ok(codes(xml).includes("UNREADABLE_AMOUNT"));
   assert.ok(Date.now() - started < 2000);
+});
+
+test("does not take an external file reference for an attachment name", async () => {
+  const pdf = Buffer.concat([
+    buildSyntheticPdf({ xml: VALID_EN16931_XML, filename: "facture.xml" }),
+    Buffer.from("9 0 obj\n<< /Type /Filespec /F (factur-x.xml) >>\nendobj\n")
+  ]);
+  const result = await extractFacturXFromPdf({ base64: pdf.toString("base64") });
+  assert.deepEqual(result.validation?.errors.map((e) => e.code), ["PDF_ATTACHMENT_NAME"]);
 });

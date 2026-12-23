@@ -73,14 +73,15 @@ function hasFacturXDescription(xmp: string): boolean {
   }
 }
 
-/** File names of every file specification, wherever it sits in the object tree. */
+/** File names of every embedded file specification, wherever it sits in the object tree. */
 function attachmentNames(document: PDFDocument): string[] {
   const found = new Set<string>();
   const visit = (object: PDFObject): void => {
     if (object instanceof PDFArray) object.asArray().forEach(visit);
     const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : null;
     if (!dict) return;
-    if (dict.has(PDFName.of("EF")) || dict.lookup(PDFName.of("Type")) === PDFName.of("Filespec")) {
+    // A file specification without /EF points to an external file, not to an attachment.
+    if (dict.has(PDFName.of("EF"))) {
       for (const key of ["UF", "F"]) {
         const value = dict.lookup(PDFName.of(key));
         if (value instanceof PDFString || value instanceof PDFHexString) {

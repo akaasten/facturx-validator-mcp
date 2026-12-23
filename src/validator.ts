@@ -452,7 +452,10 @@ export function validateFacturXXml(xml: string): ValidationResult {
   const amountOf = (node: XmlNode | undefined, ...path: string[]): bigint | null =>
     toAmount(getText(findByPath(node, ...path)));
   const lines = findAllByPath(tx, "IncludedSupplyChainTradeLineItem");
-  const headerTaxes = findChildren(settlement, "ApplicableTradeTax");
+  // BG-23 is the VAT breakdown: an entry for another tax is not part of it, nor of BT-110.
+  const headerTaxes = findChildren(settlement, "ApplicableTradeTax").filter(
+    (tax) => getText(findByPath(tax, "TypeCode")) === "VAT"
+  );
   // EXTENDED admits 0.01 per line, document allowance or charge (BR-FXEXT-CO-15).
   const tolerance =
     profile === "EXTENDED"
