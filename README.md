@@ -8,7 +8,7 @@ Need a quick visual check or PDF-to-Factur-X conversion without installing anyth
 
 ## Resume en francais
 
-`facturx-validator-mcp` est un serveur MCP (pour Claude Desktop, Cursor et agents IA) ainsi qu'un outil en ligne de commande (`facturx-validate`) permettant de :
+`facturx-validator-mcp` est un serveur MCP (pour Claude Desktop, Cursor et agents IA) ainsi qu'un outil en ligne de commande (`node dist/src/cli.js`) permettant de :
 
 - Detecter le profil Factur-X (`MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`) a partir d'un XML CII (`CrossIndustryInvoice`).
 - Verifier les champs obligatoires EN 16931 (numero de facture BT-1, date BT-2, type BT-3, devise BT-5, vendeur BT-27, identifiant vendeur BT-29, BT-30 ou BT-31, acheteur BT-44, totaux BT-109, BT-110, BT-112).
@@ -28,18 +28,14 @@ Pour valider ou convertir un PDF en Factur-X directement dans votre navigateur :
   - `validate_facturx_xml`: Parses a Factur-X CII XML string (`CrossIndustryInvoice`), detects the profile (`MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`), checks some EN 16931 business terms (`BT-1`, `BT-2`, `BT-3`, `BT-5`, `BT-27`, `BT-44`, `BT-109`, `BT-110`, `BT-112`), the seller identifier, the totals and the VAT breakdown, and reports French 2026-2027 indicators (including SIREN Luhn validation).
   - `extract_facturx_from_pdf`: Accepts a local `filePath` or `base64`-encoded PDF, scans for embedded `factur-x.xml` / `zugferd-invoice.xml` / `CrossIndustryInvoice` streams (both raw and `FlateDecode` zlib streams), extracts the XML, runs `validate_facturx_xml` on it, and checks the attachment name and the Factur-X XMP block.
   - `explain_facturx_profile`: Explains all 5 Factur-X profiles (`MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`) and French 2026-2027 e-invoicing readiness in English or French.
-- **Standalone CLI** (`facturx-validate`): Validate `.xml` or `.pdf` files from the terminal with human-readable or `--json` output and standard exit codes (`0` no error found by the checks performed, `1` errors).
+- **Standalone CLI** (`node dist/src/cli.js`): Validate `.xml` or `.pdf` files from the terminal with human-readable or `--json` output and standard exit codes (`0` no error found by the checks performed, `1` errors).
 - **Zero external XML or PDF runtime bloat**: Built on Node.js built-ins (`node:zlib`, `node:fs`) plus `@modelcontextprotocol/sdk` and `zod`.
 
 ---
 
 ## Installation
 
-```bash
-npm install -g facturx-validator-mcp
-```
-
-Or build from source:
+The package is not published on npm. Build it from source:
 
 ```bash
 git clone https://github.com/akaasten/facturx-validator-mcp.git
@@ -52,22 +48,11 @@ npm run build
 
 ## MCP Configuration
 
+Replace `/absolute/path/to/facturx-validator-mcp` with the path of your clone.
+
 ### Claude Desktop
 
 Add this to your `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "facturx-validator": {
-      "command": "npx",
-      "args": ["-y", "facturx-validator-mcp"]
-    }
-  }
-}
-```
-
-If running from a local clone after `npm run build`:
 
 ```json
 {
@@ -88,8 +73,8 @@ Add the same configuration in `.cursor/mcp.json` (project) or `~/.cursor/mcp.jso
 {
   "mcpServers": {
     "facturx-validator": {
-      "command": "npx",
-      "args": ["-y", "facturx-validator-mcp"]
+      "command": "node",
+      "args": ["/absolute/path/to/facturx-validator-mcp/dist/src/index.js"]
     }
   }
 }
@@ -97,24 +82,20 @@ Add the same configuration in `.cursor/mcp.json` (project) or `~/.cursor/mcp.jso
 
 ---
 
-## CLI Usage (`facturx-validate`)
+## CLI Usage
+
+Run these commands from the cloned folder, after `npm run build`.
 
 Validate an XML invoice (human-readable report):
 
 ```bash
-facturx-validate ./invoice-facturx.xml
+node dist/src/cli.js ./invoice-facturx.xml
 ```
 
 Validate a Factur-X PDF invoice and output JSON:
 
 ```bash
-facturx-validate ./invoice-facturx.pdf --json
-```
-
-If running from source without global install:
-
-```bash
-node dist/src/cli.js ./invoice-facturx.pdf
+node dist/src/cli.js ./invoice-facturx.pdf --json
 ```
 
 Exit codes:
